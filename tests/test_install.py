@@ -223,15 +223,23 @@ class InstallTest(unittest.TestCase):
         self.install('--t3')
         self.assert_link('.t3/codex-home/AGENTS.md', 'instructions/CLAUDE.md')
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
-        for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py'):
+        for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
+                     'chrome_tab_cleanup_check.py'):
             self.assert_link(f'.claude/hooks/{hook}', f'hooks/{hook}')
         data = json.loads(settings.read_text())
         self.assertEqual(data['env'], existing['env'])
         self.assertEqual(data['hooks']['Stop'][0], existing['hooks']['Stop'][0])
         self.assertEqual(len(data['hooks']['Stop']), 2)
         self.assertIn("'", data['hooks']['Stop'][1]['hooks'][0]['command'])
+        # The tab cleanup nudge reads Codex rollouts, so only Codex runs it.
+        self.assertNotIn('chrome_tab_cleanup_check.py', json.dumps(data))
         for relative in ('.codex/hooks.json', '.t3/codex-home/hooks.json'):
-            self.assertEqual(len(json.loads((self.home / relative).read_text())['hooks']['Stop']), 1)
+            stop = json.loads((self.home / relative).read_text())['hooks']['Stop']
+            self.assertEqual([len(item['hooks']) for item in stop], [1, 1])
+            commands = [item['hooks'][0]['command'] for item in stop]
+            self.assertEqual([command.rsplit('/', 1)[-1].rstrip("'") for command in commands],
+                             ['signin_handoff_check.py', 'chrome_tab_cleanup_check.py'])
+            self.assertTrue(all(command.startswith("python3 '") for command in commands))
         backup = list(settings.parent.glob('settings.json.bak-*'))
         self.assertEqual(len(backup), 1)
         self.assertEqual(json.loads(backup[0].read_text()), existing)
@@ -245,6 +253,19 @@ class InstallTest(unittest.TestCase):
         self.assertTrue((self.home / '.claude/settings.json').exists())
         self.assertFalse((self.home / '.codex').exists())
         self.assertFalse((self.home / '.t3').exists())
+
+    def test_codex_hook_upgrade_keeps_one_entry_per_hook(self):
+        template = self.repo / 'hooks/codex-hooks.json'
+        current = template.read_text()
+        template.write_text(json.dumps({'hooks': {'Stop': [{'hooks': [{
+            'type': 'command', 'command': 'python3 ~/.claude/hooks/signin_handoff_check.py',
+            'timeout': 5}]}]}}))
+        self.install('--codex', '--with-hooks')
+        template.write_text(current)
+        self.install('--codex', '--with-hooks')
+        stop = json.loads((self.home / '.codex/hooks.json').read_text())['hooks']['Stop']
+        names = [hook['command'].rsplit('/', 1)[-1].rstrip("'") for item in stop for hook in item['hooks']]
+        self.assertEqual(sorted(names), ['chrome_tab_cleanup_check.py', 'signin_handoff_check.py'])
 
     def test_t3_dry_run_writes_nothing(self):
         result = self.install('--t3', '--dry-run')

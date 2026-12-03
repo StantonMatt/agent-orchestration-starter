@@ -19,11 +19,11 @@ after supported discovery, not permission to duplicate work through a CLI.
 
 Read the active setup in the global instructions. In **Codex + Claude** and **Codex only**, use `gpt-6.1-sol` at high through the [Codex route](references/codex-workers.md). In **Claude only**, use the Agent tool with `subagent_type: "worker"` and `run_in_background: true`; the worker uses `claude-opus-5-5` at high. Retain handles and use completion notifications where available. For independent parts, put all launches in one response. Do useful independent work or yield while they run; do not poll in a loop or launch monitoring agents.
 
-In Claude Code, never detach commands yourself: launch each Codex command with Bash `run_in_background: true`. A Codex CLI main session uses the bounded parallel shell recipe in the Codex route when no tracked background tool is available. Real Chrome work uses `gpt-6.1-terra` at medium with Codex's Chrome plugin in Codex + Claude and Codex only; Claude only uses a `worker` with Claude in Chrome. Give Chrome workers the [Chrome reference](references/chrome.md) and keep the browser safety rules below.
+In Claude Code, never detach commands yourself: launch each Codex command with Bash `run_in_background: true`. A Codex CLI main session uses the bounded parallel shell recipe in the Codex route when no tracked background tool is available. Real Chrome work uses `gpt-6.1-terra` at medium with Codex's Chrome plugin in Codex + Claude and Codex only; Claude only uses a `worker` with Claude in Chrome. Give Chrome workers the [Chrome reference](references/chrome.md) and keep the browser safety rules below. Repetitive form or dialog work over dozens of rows hits Chrome plugin timeouts; give it to a worker with its own headless Playwright instead, when that worker can sign in there itself.
 
 ## Briefs
 
-Use read-only scouts for narrow preparation first, in parallel where it splits: `scout` (`claude-haiku-5-5`, xhigh) in Codex + Claude and Claude only; `gpt-6.1-terra` at high with the scout role text in Codex only. Include their file/line pointers, patterns, related tests and relevant docs in the worker brief.
+Use read-only scouts for narrow preparation first, in parallel where it splits: `scout` (`claude-haiku-5-5`, xhigh) in Codex + Claude and Claude only, or for a how-or-why question about code (how does Y work, why does Z happen) a `scout` with the Agent tool's `model: opus` and `effort: high` (`claude-opus-5-5` at high); `gpt-6.1-terra` at high with the scout role text in Codex only. Include their file/line pointers, patterns, related tests and relevant docs in the worker brief.
 
 Workers do not see the parent conversation. Each brief must stand alone:
 
@@ -31,6 +31,7 @@ Workers do not see the parent conversation. Each brief must stand alone:
 - **Context:** assigned role, absolute checkout/worktree path, relevant instructions, baseline Git status, prior results, files, functions and commands. Point to paths rather than pasting files.
 - **Constraints:** exact permitted files, conventions, out-of-scope work and expected elapsed budget.
 - **Done when:** concrete acceptance criteria and the checks to run.
+- **Stops:** list only real stops, each with its reason and a near miss that doesn't count, for example "stop if the site shows an account-lock or forced-reset screen, because another attempt could lock the account; the usual 'Forgot password?' link doesn't count". Leave everything else to the worker's judgment; when a worker asks whether a stop applies, answer from the task's intent.
 
 Include these execution rules:
 

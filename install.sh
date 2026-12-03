@@ -78,7 +78,7 @@ if $with_t3; then
   add_mapping instructions/CLAUDE.md .t3/codex-home/AGENTS.md
 fi
 if $with_hooks; then
-  for hook in background_job_guard.py orchestration_mode.py signin_handoff_check.py; do
+  for hook in background_job_guard.py orchestration_mode.py signin_handoff_check.py chrome_tab_cleanup_check.py; do
     add_mapping "hooks/$hook" ".claude/hooks/$hook"
   done
   # Configuration is merged, not symlinked over an existing settings file.

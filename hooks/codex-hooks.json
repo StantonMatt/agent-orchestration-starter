@@ -9,6 +9,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.claude/hooks/chrome_tab_cleanup_check.py",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }
