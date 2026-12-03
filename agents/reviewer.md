@@ -2,7 +2,7 @@
 name: reviewer
 description: Fresh read-only code reviewer for each review-fix-loop round. Inspects the assigned scope, reports actionable findings and never edits files.
 model: claude-opus-5-5
-effort: xhigh
+effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent
 ---
 

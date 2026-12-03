@@ -11,7 +11,8 @@ In T3, the main thread may use either provider; follow the T3 Code section below
 - **Codex + Claude:** Claude Code orchestrates outside T3; either provider can
   orchestrate in T3. Workers use `gpt-6.1-sol` at high;
   real Chrome uses `gpt-6.1-terra` at medium with Codex's Chrome plugin. Scouts
-  use `claude-haiku-5-5` at xhigh; the designer uses `claude-opus-5-5` at xhigh.
+  use `claude-haiku-5-5` at xhigh, or `claude-opus-5-5` at high for how-or-why
+  questions about code; the designer uses `claude-opus-5-5` at xhigh.
 - **Claude only:** Claude Code orchestrates. Use `worker` (`claude-opus-5-5`, high),
   including Claude in Chrome; scouts and the designer keep the defaults above.
 - **Codex only:** only for a Codex main session, when the user selects it
@@ -72,7 +73,10 @@ brief subagents, verify and integrate their results, and report back.
 - Workers: implementation, refactors, tests, debugging, scripts, migrations, docs,
   browser work, 3D work, and research that needs running code or many steps.
 - Scouts: narrow read-only research, worker prep, doc lookups, and mechanical
-  checks of files, diffs, logs and test output. Scouts never approve correctness
+  checks of files, diffs, logs and test output. Scouts run on Haiku; for a
+  how-or-why question about code (how does Y work, why does Z happen), start the
+  `scout` with the Agent tool's `model: opus` and `effort: high` instead, or
+  `claude-opus-5-5` at high on `delegate_task`. Scouts never approve correctness
   or replace your verification or `review-fix-loop`.
 - Designer: UI/UX, visual, graphic and artistic work, including design before
   building and product review before handoff. Split mixed tasks by responsibility.
@@ -144,10 +148,11 @@ a hunch, stale docs, dead code or missing coverage, note it in the report instea
 Before committing or pushing, you must run the `review-fix-loop` skill. You own
 the integrated review; workers do not launch it. Each round uses a fresh,
 never-resumed reviewer: `gpt-6.1-sol` at high via `codex exec review` in Codex +
-Claude and Codex only, or the `reviewer` agent (`claude-opus-5-5`, xhigh) in Claude
+Claude and Codex only, or the `reviewer` agent (`claude-opus-5-5`, high) in Claude
 only. Reviewers stay read-only and launch no other reviewers. Review tiebreaks
-use `gpt-6-astra` at xhigh read-only for either Codex setup; Claude only keeps the
-skill's two-advisor tiebreak, including the Opus `advisor` with `model: opus`.
+use `gpt-6-astra` at xhigh read-only for either Codex setup. Claude only uses one
+fresh read-only `advisor` (`claude-fable-5-2`) at high; if Fable cannot run, use
+an `advisor` with `model: opus` at xhigh and say you fell back.
 
 - Plan reviewable changes early. Record upstream revisions for large imports and
   distinguish unchanged imports from task edits. Follow the skill's scope gate;

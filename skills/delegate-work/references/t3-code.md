@@ -18,9 +18,10 @@ advisors; T3-owned workers and designers use this route.
 
 Use the README role table and active setup without changing its models:
 
-- **Codex + Claude:** Sol implementation, Terra Chrome, Haiku scouts, Opus
-  designer, and the four listed advisors.
-- **Claude only:** Opus workers (including browser and 3D), Haiku scouts, Opus
+- **Codex + Claude:** Sol implementation, Terra Chrome, Haiku scouts (Opus at
+  high for how-or-why questions about code), Opus designer, and the four listed
+  advisors.
+- **Claude only:** Opus workers (including browser and 3D), the same scouts, Opus
   designer, and the two Claude advisors. No Codex launches.
 - **Codex only:** Sol workers, Terra Chrome and scouts, Astra designer, and
   the three Codex advisors. No Claude launches.
@@ -179,8 +180,11 @@ retain its handle. In Claude Code use Bash `run_in_background: true`, never
 shell `&`, `nohup`, `setsid` or `disown`. In T3, use `t3_background_wait` with
 the returned background handle when offered; follow its continuation instead
 of polling. A Codex process handle uses its harness's supported wait mechanism.
-Do not claim T3 children have CLI memory limits, shared agent slots or guaranteed
-subtree cleanup. Use `heavy` for permitted heavy finite jobs if installed.
+A child's `nohup`, `setsid` or `&` processes can die when its turn ends. A child
+starts anything that must outlive its turn (for example a fixture server another
+task will use) as `systemd-run --user --unit=<name>` on Linux and reports the
+unit name; elsewhere it reports that the process will not outlive the turn. Do not claim T3 children have CLI memory limits, shared agent slots or
+guaranteed subtree cleanup. Use `heavy` for permitted heavy finite jobs if installed.
 
 Report the actual error and stop affected work on launch, authentication,
 model or quota failure. For a terminal transient rate-limit/capacity failure
@@ -225,8 +229,9 @@ authoritative review loop before publication.
 For requested browser work without a need for real Chrome, use `preview_status`
 first, then `preview_open` if no suitable tab can be automated. Prefer snapshot
 locators. Correct actionable errors; switch only when tools are absent, opening
-reports unsupported, the user asks, or two calls fail on one step (quote the
-error). Collaborative previews do not inherit Chrome logins.
+reports unsupported, the user asks, two calls fail on one step (quote the
+error), or the job is scripted bulk work (see delegate-work's Start workers).
+Collaborative previews do not inherit Chrome logins.
 
 For real Chrome, existing user tabs or a Chrome request, use the Chrome worker
 in the role table and include `Use @Chrome; first read` plus the installed

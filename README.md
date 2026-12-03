@@ -12,11 +12,11 @@ Read it and adapt it rather than installing it blind.
 | Orchestrator (main session) | Claude Code; either provider in T3 | Claude Code | Codex |
 | Workers (implementation, refactors, tests, debugging, scripts, docs, browser, 3D) | `gpt-6.1-sol` at high, run as `codex exec` | `worker` agent, `claude-opus-5-5` at high | `gpt-6.1-sol` at high, `codex exec` |
 | Chrome work (Agent Use profile by default) | `gpt-6.1-terra` at medium with Codex's Chrome plugin | `worker` agent with Claude in Chrome | `gpt-6.1-terra` at medium with Codex's Chrome plugin |
-| Scouts (read-only research) | `scout` agent, `claude-haiku-5-5` at xhigh | same | `gpt-6.1-terra` at high, read-only `codex exec`, with the `scout` role text |
+| Scouts (read-only research) | `scout` agent, `claude-haiku-5-5` at xhigh; `claude-opus-5-5` at high (`model: opus`, `effort: high`) for how-or-why questions about code | same | `gpt-6.1-terra` at high, read-only `codex exec`, with the `scout` role text |
 | Designer | `designer` agent, `claude-opus-5-5` at xhigh | same | `gpt-6.2-astra` at xhigh, `codex exec`, with the `designer` role text |
 | Advisors (4 / 2 / 3, all xhigh, all started at once) | `advisor` (`claude-fable-5-2`), `advisor` with `model: opus`, `gpt-6-astra`, `gpt-6.2-astra` | Fable and Opus `advisor` agents | `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.2-sol` |
-| Authoritative reviewer (fresh each round) | Codex `gpt-6.1-sol` at high, `codex exec review`, read-only | `reviewer` agent, `claude-opus-5-5` at xhigh | Codex `gpt-6.1-sol` at high, `codex exec review` |
-| Review tiebreak | `gpt-6-astra` at xhigh, read-only | Fable and Opus `advisor` agents | `gpt-6-astra` at xhigh, read-only |
+| Authoritative reviewer (fresh each round) | Codex `gpt-6.1-sol` at high, `codex exec review`, read-only | `reviewer` agent, `claude-opus-5-5` at high | Codex `gpt-6.1-sol` at high, `codex exec review` |
+| Review tiebreak | `gpt-6-astra` at xhigh, read-only | one `advisor` agent, `claude-fable-5-2` at high (Opus at xhigh if Fable can't run) | `gpt-6-astra` at xhigh, read-only |
 
 Set `Active setup: Codex + Claude` near the top of [instructions/CLAUDE.md](instructions/CLAUDE.md),
 or choose `Claude only` or `Codex only`. Codex only needs a Codex main session.
@@ -51,20 +51,25 @@ The main session supervises and owns the result.
 - [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md): authoritative review routes and tracked waits.
 - [Chrome reference](skills/delegate-work/references/chrome.md): startup, profiles, redaction and tab ownership.
 - [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS.
-- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup.
+- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `finishAgentChrome`).
+- [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths and frame-relative placement for browser input.
+- [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key and refuses control characters.
 - [chrome-output.mjs](skills/delegate-work/scripts/chrome-output.mjs): redact browser text and data at the output boundary. Best-effort tidying of what agents print, not a security boundary: unusual formats can slip through.
 - [test_open_agent_chrome.py](skills/delegate-work/tests/test_open_agent_chrome.py): isolated profile-launcher checks.
 - [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection and grouping checks.
 - [chrome-output.test.mjs](skills/delegate-work/tests/chrome-output.test.mjs): redaction and runtime-wrapper checks.
+- [human-input.test.mjs](skills/delegate-work/tests/human-input.test.mjs) and [type-fill.test.mjs](skills/delegate-work/tests/type-fill.test.mjs): input pacing, pointer path and key-by-key typing checks.
 - [skills/review-fix-loop/](skills/review-fix-loop/SKILL.md): bounded review loop, reviewer routes and tree fingerprints.
 - [bin/heavy](bin/heavy): optional gate for finite resource-intensive commands.
 - [background_job_guard.py](hooks/background_job_guard.py): Claude Bash detachment check.
 - [orchestration_mode.py](hooks/orchestration_mode.py): configured setup at session start.
 - [signin_handoff_check.py](hooks/signin_handoff_check.py): optional sign-in handoff nudge.
+- [chrome_tab_cleanup_check.py](hooks/chrome_tab_cleanup_check.py): optional Codex Stop hook that reminds a Chrome worker to close its own tabs at the end of a turn.
 - [codex-hooks.json](hooks/codex-hooks.json): Codex hook registration template.
 - [install_hooks.py](hooks/install_hooks.py): preserve and merge client hook settings.
-- Hook regressions: [background jobs](hooks/tests/test_background_job_guard.py), [setup selection](hooks/tests/test_orchestration_mode.py), [sign-in handoffs](hooks/tests/test_signin_handoff_check.py).
+- Hook regressions: [background jobs](hooks/tests/test_background_job_guard.py), [setup selection](hooks/tests/test_orchestration_mode.py), [sign-in handoffs](hooks/tests/test_signin_handoff_check.py), [Chrome tab cleanup](hooks/tests/test_chrome_tab_cleanup_check.py).
 - [install.sh](install.sh): symlink installer; [tests/](tests/test_install.py): isolated installer checks.
+- [test_model_table.py](tests/test_model_table.py): checks each `agents/*.md` default `model` and `effort` against the Roles table.
 - [LICENSE](LICENSE): MIT license for this repo.
 - [.gitignore](.gitignore): local generated files.
 
@@ -164,6 +169,9 @@ The hooks are small checks, not a sandbox:
   It is a text heuristic, grants no permission and never fetches credentials.
   Missing tools, ambiguous accounts and human-only challenges still need you.
   It supports Claude and Codex hook payloads; client hook support must be enabled.
+- `chrome_tab_cleanup_check.py` is an optional Codex Stop hook: when a turn ran
+  Chrome code without a later `finishAgentChrome()` call, it gives one reminder
+  to close the worker's own tabs before ending. It is a text heuristic.
 
 Use `isolation: worktree` for a child's separate checkout; T3 prepares it from
 the parent's commit and excludes uncommitted edits. Keep shared work limited to
@@ -349,8 +357,10 @@ project, and remove integrations you do not use.
 
 Change `model` and `effort` in [agents/](agents/) for Claude children and the
 [Codex role defaults](skills/delegate-work/references/codex-workers.md) for Codex children
-to fit your plans. Update the role table and instruction defaults to match.
-The Opus second advisor uses the Agent tool's `model: opus` override.
+to fit your plans. Update the role table and instruction defaults to match;
+`tests/test_model_table.py` fails when an agent file and the table disagree.
+The Opus second advisor and how-or-why scouts use the Agent tool's `model: opus` override (scouts also
+set `effort: high`).
 Model availability and supported effort settings can change; confirm them locally.
 Use narrow briefs and small research inputs to keep subscription usage predictable.
 
