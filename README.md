@@ -53,7 +53,7 @@ The main session supervises and owns the result.
 - [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS.
 - [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `finishAgentChrome`).
 - [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths and frame-relative placement for browser input.
-- [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key and refuses control characters.
+- [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key, one character per box for split code fields, and refuses control characters.
 - [chrome-output.mjs](skills/delegate-work/scripts/chrome-output.mjs): redact browser text and data at the output boundary. Best-effort tidying of what agents print, not a security boundary: unusual formats can slip through.
 - [test_open_agent_chrome.py](skills/delegate-work/tests/test_open_agent_chrome.py): isolated profile-launcher checks.
 - [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection and grouping checks.

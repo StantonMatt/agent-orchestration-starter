@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assertTypeable, pluginMouse, targetWriter, TypingRefused } from '../scripts/type-fill.mjs';
+import { assertTypeable, BoxCountMismatch, codeWriter, pluginMouse, targetWriter, TypingRefused } from '../scripts/type-fill.mjs';
 
 // No pacing or mouse in unit tests unless a test asks for them.
 const quiet = { pace: async () => 0, mouse: { moveTo: async () => null } };
@@ -126,6 +126,61 @@ test('bad targets return null', () => {
   assert.equal(targetWriter({}, { ax: -1 }), null);
   assert.equal(targetWriter({ ax: {} }, { ax: 1 }), null);
   assert.equal(targetWriter({ ax: { setValue: async () => {} } }, { ax: 1, method: 'typeText' }), null);
+});
+
+test('a code fills an array of box locators one character each, clearing without Backspace', async () => {
+  const code = '407193';
+  const boxes = Array.from(code, () => typingLocator());
+  await codeWriter({}, boxes, quiet)(code);
+  boxes.forEach((box, i) => assert.deepEqual(box.calls, [['fill', ''], ['pressSequentially', code[i]]], `box ${i}`));
+  assert.equal(boxes.map(box => box.value).join(''), code);
+});
+
+test('a code fills an array of AX boxes with setValue to clear, then typeText', async () => {
+  const calls = [];
+  const tab = { playwright: { evaluate: async () => null },
+    ax: { pressKey: async (ax, key) => calls.push(['pressKey', ax, key]), typeText: async (ax, text) => calls.push(['typeText', ax, text]),
+      setValue: async (ax, value) => calls.push(['setValue', ax, value]) } };
+  await codeWriter(tab, [{ ax: 1 }, { ax: 2 }, { ax: 3 }], quiet)('123');
+  assert.deepEqual(calls, [['setValue', 1, ''], ['typeText', 1, '1'], ['setValue', 2, ''], ['typeText', 2, '2'],
+    ['setValue', 3, ''], ['typeText', 3, '3']]);
+});
+
+test('every box runs its own checks, and a failing check stops at that box', async () => {
+  const boxes = Array.from('123456', () => typingLocator());
+  let checks = 0;
+  await assert.rejects(codeWriter({}, boxes, { ...quiet, check: async () => {
+    if (++checks === 4) throw new Error('page changed');
+  } })('123456'), /page changed/);
+  assert.deepEqual(boxes[0].calls, [['fill', ''], ['pressSequentially', '1']]);
+  assert.deepEqual(boxes[1].calls, [['fill', '']]);
+  assert.ok(boxes.slice(2).every(box => !box.calls.length));
+});
+
+test('a box count that does not match the code types nothing', async () => {
+  const boxes = Array.from('12345', () => typingLocator());
+  await assert.rejects(codeWriter({}, boxes, quiet)('123456'), error => {
+    assert.ok(error instanceof BoxCountMismatch);
+    assert.ok(!error.message.includes('123456'));
+    return true;
+  });
+  await assert.rejects(codeWriter({}, boxes, quiet)('12\n45'), TypingRefused);
+  assert.ok(boxes.every(box => !box.calls.length));
+});
+
+test('a single code target types like targetWriter; bad box arrays return null', async () => {
+  const field = typingLocator();
+  await codeWriter({}, field, quiet)('123456');
+  assert.deepEqual(field.calls, [['press', 'ControlOrMeta+a'], ['press', 'Backspace'], ['pressSequentially', '123456']]);
+  assert.equal(codeWriter({}, [typingLocator()], quiet), null);
+  assert.equal(codeWriter({}, Array.from({ length: 13 }, () => typingLocator()), quiet), null);
+  assert.equal(codeWriter({}, [typingLocator(), null], quiet), null);
+  assert.equal(codeWriter({}, [typingLocator(), { fill: async () => {} }], quiet), null);
+  assert.equal(codeWriter({}, [typingLocator(), , typingLocator()], quiet), null);
+});
+
+test('only codeWriter takes arrays', () => {
+  assert.equal(targetWriter({}, [typingLocator(), typingLocator()], quiet), null);
 });
 
 test('the shared plugin mouse is best effort', async () => {

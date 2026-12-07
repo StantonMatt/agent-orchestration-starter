@@ -14,6 +14,13 @@ continue in that tab when the parent answers, but only while your session stays
 alive (as in T3); a `codex exec` worker that has exited reports the kept tab
 instead, because a resumed run starts with a new kernel.
 
+When a click that submits or changes something (pay, file, send, generate, reset)
+ends in an error, a timeout or an unclear result, never click it again: a retry
+can repeat the action. Re-read the page. If it shows the action took effect, carry
+on. If the form clearly rejected it without acting (a validation message such as an
+invalid or missing field), fix that and submit once more. Otherwise stop and report
+what you see; an unchanged-looking page doesn't prove the action failed.
+
 # Quick start
 
 Use Codex's Chrome plugin through `node_repl`'s `js` tool. First declare bindings
@@ -146,7 +153,10 @@ set without key events and score pointer movement.
   mask that reformats each key). Values with line breaks, tabs or other control
   characters throw `TypingRefused` before any key, since typing them would press
   Enter or Tab. Use it for values from the brief; credentials come only through
-  tools the user connected (see Website sign-ins).
+  tools the user connected (see Website sign-ins). For a code with one box per
+  character, use `codeWriter(tab, boxes)` from the same file with the box targets
+  in order (such as locators with `.nth(i)`): each box gets one character, and a
+  count that doesn't match the code throws `BoxCountMismatch` and types nothing.
 - **Plain AX typing:** `typeText` inserts at the caret, so clear the field first
   (`pressKey(index, 'ctrl+a')`, then `pressKey(index, 'BackSpace')`).
 - **Clicks:** `await clickLikeAPerson(tab, locator)` moves the mouse along a short
@@ -174,8 +184,20 @@ throws. Accept a confirm only when confirming is the action the task asked for.
 The API exposes the type, not the message.
 
 After a timeout, call `await tab.getJsDialog()` and take one snapshot. With no
-dialog, check whether the action already took effect before retrying it, so it
-doesn't happen twice. Never repeat the action in another tab.
+dialog, the no-repeat rule in "Judgment" applies. Never repeat the action in
+another tab.
+
+A page that opens with a native confirm on load blocks its tab, including
+screenshots, DOM reads and closing the tab, until the dialog is answered. Never
+pass its URL to `startAgentChrome` or `openAgentTab`, which navigate without
+dialog handling. Start on another page of the site, then open it with
+`clickWithDialog(tab, () => tab.goto(url), { confirm: 'accept', timeoutMs: 30000 })`
+(or wrap the click that opens it). On a timeout, check the tab before retrying.
+If a dialog is open anyway, try `(await tab.getJsDialog())?.dismiss()` (or
+`.accept()` to continue). If `getJsDialog()` returns nothing or throws, or a
+screenshot still fails afterwards, the dialog can no longer be handled: call
+`finishAgentChrome()`, which may fail to close that tab, and report that the tab
+is stuck on a dialog.
 
 ## Downloads and uploads
 
@@ -216,6 +238,11 @@ only the page mechanics.
 - **Disabled submit:** if the submit button stays disabled after filling, press
   `End`, then `Tab`, on each filled field's locator to fire the page's
   validators.
+- **Passkey first:** when a sign-in prompt defaults to a passkey, security key or
+  phone push, use "More options" or "Try another way" and choose the password.
+  If that does nothing while Chrome's own passkey window is open, the window
+  blocks the page and automation can't close it: reload the sign-in page once,
+  and if the window returns, stop and report that the sign-in needs a passkey.
 - **Unnamed password field:** if the snapshot shows a password field with no
   accessible name, use `tab.playwright.locator('input[type="password"]:visible')`.
 - **Consent screens:** follow the provider sign-in rules in Website sign-ins:

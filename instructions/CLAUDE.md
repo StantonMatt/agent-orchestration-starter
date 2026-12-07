@@ -96,8 +96,12 @@ files with no design decisions, or a well-understood tweak to an existing flow.
 A tweak adds no screen or flow and is roughly under 150 changed production lines
 (tests do not count). Run focused tests and one live check, then the review loop
 before committing. A delegated tweak goes to one worker for build, tests and the
-live check. Migrations, auth, permissions, money, new data-writing behavior and
-new design decisions always get a worker and the full process.
+live check. Size each note in a round of user feedback on its own: a note with a
+clear fix (wrapping, spacing, colour, copy, layout) is a tweak however many notes
+the round has, and only a real product decision (placement, icons, a new flow)
+gets a designer mock-up. Ship finished tweaks without waiting for slower work
+from the same round. Migrations, auth, permissions, money, new data-writing
+behavior and new design decisions always get a worker and the full process.
 
 Send codebase research to scouts, in parallel when it splits by area. You may
 look up an exact string, named function or known file yourself in the target
@@ -213,9 +217,10 @@ missing login, or ambiguous account; never guess or retry a refusal.
 
 Complete simple human checks: a checkbox, "Verify you are human", "Continue" or
 press-and-hold. Never use a CAPTCHA-solving service. Ask the user for image,
-audio or puzzle challenges. When two-factor defaults to a passkey, push or SMS,
-check "Try another way" and prefer a method the agent can complete with a tool
-the user has authorized; otherwise ask the user.
+audio or puzzle challenges. When a sign-in or two-factor prompt defaults to a
+passkey, push or SMS, check "Try another way" (on a sign-in prompt, choose the
+password) and prefer a method the agent can complete with a tool the user has
+authorized; otherwise ask the user.
 
 Accept a site's updated terms of service or policies when the dialog blocks the
 task: click only the required agreement and leave optional marketing or
@@ -269,9 +274,12 @@ do not add abstractions just to remove small amounts of duplication.
 
 ## Temporary files
 
-Put large or long-lived outputs under `~/.cache/agent-scratch/<project>/` and
-delete them when done. Small, short-lived files may use the host's temporary
-directory. Do not assume it survives a restart or is cleaned automatically.
+Put large or long-lived outputs under `~/.cache/agent-scratch/<project>/`.
+Small, short-lived files may use the host's temporary directory. Do not assume
+it survives a restart or is cleaned automatically. Before the final report,
+delete what no later step needs and keep only what the report links. Never keep
+extra copies of a checkout as evidence; use a worktree or a commit. Never delete
+scratch another task created.
 
 ## Heavy jobs
 

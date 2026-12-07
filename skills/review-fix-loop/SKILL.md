@@ -11,7 +11,7 @@ Invoke `/review-fix-loop` in Claude Code or use this skill in Codex CLI, optiona
 
 ## Budget and grades
 
-- Default: **3 rounds total**. If round 3 ends with an evidenced blocker or should, extend to **5** yourself when more rounds are likely to resolve it. The user may request more. Execution failures are not completed rounds; retain the budget and ledger when retrying.
+- Default: **3 rounds total**. If round 3 ends with an evidenced blocker or should, extend to **5** yourself when more rounds are likely to resolve it. Never extend a presentation-only change (layout, styling or copy on existing screens, with no data, permission or money logic) past round 3; what is still open then follows [Outcomes and report](#outcomes-and-report). The user may request more. Execution failures are not completed rounds; retain the budget and ledger when retrying.
 - Stop early at an approved round with only nits. Declined nits and comment/doc/format-only fixes need no new round.
 - **blocker:** the intended case is wrong. **should:** a real bug callers will hit within intent. Security or data-loss defects in changed behavior are at least should. **nit:** everything else.
 - Re-grade findings yourself. Another path, a rare case or a small cost is a nit, subject to the security/data-loss floor.
@@ -54,7 +54,7 @@ For a large change (about 800 production or 1,500 total changed lines), run a re
 2. Freeze writers. Capture the fingerprint and save enough diff/content evidence to compare the next round with this reviewed tree. Round 1 gets a fresh reviewer with the brief and policy, without implementation conversation or advisory history.
 3. Read the whole final report. Verify the after-fingerprint and validate every finding. Re-grade, fix agreed issues and update the ledger. Disagree with evidence. An item still disputed after two evidence-based replies across rounds goes to [tiebreak](#tiebreak).
 4. Prefer deleting or narrowing over new locks, caches, helpers or options. Fix the described case; fix siblings only when the same defect is in **changed code**. Add one focused regression only when intent needs it. Decline out-of-scope work or nits in one line and list follow-ups. Scoped fix workers use [delegate-work](../delegate-work/SKILL.md).
-5. Run affected checks and the scope estimate again, including untracked files. Cut review-driven growth first; reassess before adding machinery.
+5. Run affected checks and the scope estimate again, including untracked files. Cut review-driven growth first; reassess before adding machinery. From round 2, compare with round 1's size: growth is too much when production lines grew by at least half of round 1's and at least 100, or total changed lines at least doubled and grew by at least 300. Then cut review-driven growth and re-measure; if it is still too much, don't start another round or extend the budget: the outcome is needs user, with round-1 and current sizes and the findings that drove the growth.
 6. Start another round within budget when a blocker/should remains, behavior changed or approval does not cover the current behavior diff. Comment/doc/format-only fixes and declined nits need none.
 7. Rounds 2+ use a new reviewer with the round-1 brief, ledger and exact delta since the **previous reviewed tree**, including staged-only and untracked changes. Review open ids and changed code only. Mark every old id resolved or still open. New findings must be in changed code; read surrounding context as needed and review nested fallback paths fully. Never resume a reviewer with SendMessage.
 
@@ -105,7 +105,7 @@ A tiebreak is not a round and cannot approve the loop. Its ruling stands unless 
 Read the whole final message. Missing output, incomplete coverage, ambiguous text, execution failure or stale inputs cannot approve. Findings outrank clean-sounding prose; silence is not approval.
 
 - **approved:** explicit reviewer APPROVE covers current behavior, with no open blocker/should and no concern of your own.
-- **needs user:** unclear/unavailable tiebreak or budget ends with an open blocker/should. Show both sides in 2–3 lines each. A nits-only round without explicit approval also stops here. Do not commit or push.
+- **needs user:** unclear/unavailable tiebreak, budget ends with an open blocker/should, or review-driven growth is still too much after cutting. Show both sides in 2–3 lines each. A nits-only round without explicit approval also stops here. Do not commit or push.
 - **execution blocked:** review cannot complete validly. Report saved artifact paths, relevant error text and coverage limits. Do not commit or push.
 
 Report rounds, model, diff size before/after including untracked files, fixes, declines with reasons, validation and outcome. List downgraded or declined reviewer blocker/should findings first, with both grades and evidence. Give short milestone updates while agents run; use completion notifications, not polling.

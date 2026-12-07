@@ -72,7 +72,7 @@ Give each worker full context for its part and the same report format. Inspect t
 
 ## User-facing features
 
-Size the process to the change. A tweak changes an existing screen or flow without adding one, in roughly under 150 changed production lines. Within the global instructions' limits, the orchestrator may make a tweak itself. Run tests for touched code and one live check at the main screen size, with a screenshot; skip design approval and the full walk and designer review below. When unsure, choose a category and tell the user in one line.
+Size the process to the change. A tweak changes an existing screen or flow without adding one, in roughly under 150 changed production lines. Within the global instructions' limits, the orchestrator may make a tweak itself. Run tests for touched code and one live check at the main screen size, with a screenshot; skip design approval and the full walk and designer review below. When unsure, choose a category and tell the user in one line. Size each note in a round of user feedback on its own: a note with a clear fix (wrapping, spacing, colour, copy, layout) is a tweak however many notes the round has, and only a real product decision (placement, icons, a new flow) gets a designer mock-up. Ship finished tweaks without waiting for slower work from the same round.
 
 Everything else gets the full process:
 

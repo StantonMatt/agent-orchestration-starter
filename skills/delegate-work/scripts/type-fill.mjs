@@ -24,6 +24,12 @@
  * mouse moves onto it along a curve (AX indices have no coordinates, so AX
  * fills skip the move). check() runs again after each pause or move.
  * Returns null for a bad target.
+ *
+ * Code fills (codeWriter) also take an ordered array of box targets for a code
+ * entered one character per box: typing the whole code at the first box can
+ * leave a single character, because typing may refocus that box for each key.
+ * Each box clears with an empty fill or setValue rather than Backspace, which
+ * code widgets read as "go back" and may use to clear the previous box.
  */
 import { createPacer, createPluginMouse, readLoadState } from './human-input.mjs';
 
@@ -33,6 +39,13 @@ const sharedMouse = createPluginMouse();
 export const pluginMouse = sharedMouse;
 const CHUNK = 16;
 const CONTROL = /[\u0000-\u001f\u007f]/;
+
+export class BoxCountMismatch extends Error {
+  constructor() {
+    super('The number of box targets does not match the length of the code. Nothing was typed.');
+    this.name = 'BoxCountMismatch';
+  }
+}
 
 export class TypingRefused extends Error {
   constructor() {
@@ -46,11 +59,13 @@ export function assertTypeable(value) {
   if (typeof value !== 'string' || CONTROL.test(value)) throw new TypingRefused();
 }
 
-export function targetWriter(tab, target, { check = async () => {}, pace = sharedPacer, mouse = sharedMouse } = {}) {
+export function targetWriter(tab, target, { check = async () => {}, pace = sharedPacer, mouse = sharedMouse, quietClear = false } = {}) {
   // Pacing keys are per tab: in the plugin's evaluate scope a document is
   // known only by its URL. AX targets read the top document's state.
   const keyed = state => (typeof state?.key === 'string' ? { ...state, key: `${tab?.id ?? ''}|${state.key}` } : null);
   const paceTop = () => pace(async () => keyed(await tab.playwright.evaluate(readLoadState)));
+  // An array has Array.prototype.fill; only codeWriter takes arrays.
+  if (Array.isArray(target)) return null;
   if (target && typeof target.fill === 'function') {
     // A target without pressSequentially types by its own means.
     if (typeof target.pressSequentially !== 'function') return value => target.fill(value);
@@ -59,7 +74,7 @@ export function targetWriter(tab, target, { check = async () => {}, pace = share
       await pace(async () => keyed(await target.evaluate(readLoadState)));
       await check();
       if (await mouse.moveTo(tab, target)) await check();
-      if (typeof target.press === 'function') {
+      if (!quietClear && typeof target.press === 'function') {
         await target.press('ControlOrMeta+a');
         await target.press('Backspace');
       } else await target.fill('');
@@ -86,11 +101,31 @@ export function targetWriter(tab, target, { check = async () => {}, pace = share
         assertTypeable(value);
         await paceTop();
         await check();
-        await ax.pressKey(target.ax, 'ctrl+a');
-        await ax.pressKey(target.ax, 'BackSpace');
+        if (quietClear && typeof ax.setValue === 'function') await ax.setValue(target.ax, '');
+        else {
+          await ax.pressKey(target.ax, 'ctrl+a');
+          await ax.pressKey(target.ax, 'BackSpace');
+        }
         await check();
         await ax.typeText(target.ax, value);
       };
   }
   return null;
+}
+
+// For codes only: a single target as targetWriter, or an ordered array of
+// 2-12 box targets that each get one character, with every box's own checks.
+export function codeWriter(tab, target, options = {}) {
+  if (!Array.isArray(target)) return targetWriter(tab, target, options);
+  if (target.length < 2 || target.length > 12) return null;
+  // Boxes must be locators or AX targets, which get pacing and checks; holes refuse.
+  const writers = Array.from(target, box => box && (typeof box.pressSequentially === 'function' || 'ax' in box)
+    ? targetWriter(tab, box, { ...options, quietClear: true }) : null);
+  if (writers.some(write => !write)) return null;
+  return async value => {
+    assertTypeable(value);
+    const chars = Array.from(value);
+    if (chars.length !== writers.length) throw new BoxCountMismatch();
+    for (const [index, write] of writers.entries()) await write(chars[index]);
+  };
 }
