@@ -222,6 +222,7 @@ class InstallTest(unittest.TestCase):
         settings.write_text(json.dumps(existing))
         self.install('--t3')
         self.assert_link('.t3/codex-home/AGENTS.md', 'instructions/CLAUDE.md')
+        self.assert_link('.gemini/GEMINI.md', 'instructions/CLAUDE.md')
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
         for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
                      'chrome_tab_cleanup_check.py'):

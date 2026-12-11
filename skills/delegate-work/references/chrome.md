@@ -24,7 +24,9 @@ what you see; an unchanged-looking page doesn't prove the action failed.
 # Quick start
 
 Use Codex's Chrome plugin through `node_repl`'s `js` tool. First declare bindings
-at top level in their own call:
+at top level in their own call. Set the tool's `timeout_ms` above the
+longest expected call, including startup or a download. A timeout can reset
+the kernel and lose tab ownership information.
 
 ```js
 var startAgentChrome = null, openAgentTab = null, clickWithDialog = null, clickLikeAPerson = null, finishAgentChrome = null;
@@ -157,6 +159,7 @@ set without key events and score pointer movement.
   character, use `codeWriter(tab, boxes)` from the same file with the box targets
   in order (such as locators with `.nth(i)`): each box gets one character, and a
   count that doesn't match the code throws `BoxCountMismatch` and types nothing.
+  A single locator with `maxLength` of one also refuses a longer code.
 - **Plain AX typing:** `typeText` inserts at the caret, so clear the field first
   (`pressKey(index, 'ctrl+a')`, then `pressKey(index, 'BackSpace')`).
 - **Clicks:** `await clickLikeAPerson(tab, locator)` moves the mouse along a short
@@ -201,26 +204,27 @@ is stuck on a dialog.
 
 ## Downloads and uploads
 
-The extension lets a tab download only while
-`tab.playwright.waitForEvent('download')` is waiting; a plain click on an export
-saves nothing. Start one wait per file before the click, then copy the file from
-the path it returns:
+For a top-level export, arm one download wait before clicking. Keep the wait,
+click and path lookup together in one `js` call with `timeout_ms: 120000`.
+A tab supports one wait at a time.
 
 ```js
-var dl = tab.playwright.waitForEvent('download', { timeoutMs: 60000 });
-dl.catch(() => {}); // a timeout is handled below, not as an unhandled rejection
-await clickLikeAPerson(tab, exportButton); // or clickWithDialog(tab, () => clickLikeAPerson(tab, exportButton), options)
-var filePath = await (await dl).path({ timeoutMs: 60000 });
-if (!filePath) throw new Error('Download finished without a file path.');
-await (await import('node:fs/promises')).copyFile(filePath, destinationPath);
+var downloadStart = Date.now();
+var dl = tab.playwright.waitForEvent('download', { timeoutMs: 45000 });
+dl.catch(() => {}); // Handle the result below even if the click fails.
+await clickLikeAPerson(tab, exportButton).catch(() => say('Check the page before any further action.'));
+var filePath = await dl.then(file => file.path({ timeoutMs: 45000 })).catch(() => null);
+if (filePath) await (await import('node:fs/promises')).copyFile(filePath, destinationPath);
+else say('Check for a completed export in Downloads.');
 ```
 
-If the click throws, let that wait time out before arming another; a tab allows
-one download wait at a time. The wait only claims a file built in the tab's own
-top-level origin: a blob export made inside a cross-origin iframe times out with
-nothing saved. Open that iframe's `src` in its own tab with `openAgentTab(src)`
-and arm the wait and click there; for a popup, open its address with
-`openAgentTab(await popup.url())` (report it if that is a `blob:` URL).
+An iframe or popup may save a file without triggering the wait. Check the
+profile's download directory (usually `~/Downloads`) for the expected export
+created after `downloadStart`. Wait for any relevant `.crdownload` to finish.
+Copy only a file you can identify confidently. Leave unrelated and ambiguous
+files alone. If nothing arrived, inspect the page and follow “Judgment”
+before trying a read-only export from the iframe's own tab. Never repeat
+a submission on the strength of a timeout.
 
 Uploading a local file needs the extension's "Allow access to file URLs"
 setting (chrome://extensions, the extension's Details page) in that profile;

@@ -2,40 +2,38 @@
 
 Active setup: Codex + Claude
 
-The user chooses `Codex + Claude` (default), `Claude only` or `Codex only` here.
-The repo README has the full role table. These instructions
-also install as `~/.codex/AGENTS.md`; Claude role definitions live in
-`~/.claude/agents/`. Outside T3, Codex children use `codex exec`, never native Codex subagents.
-In T3, the main thread may use either provider; follow the T3 Code section below.
+The user selects one of three setups here. Use the starter README's Roles table for
+model IDs and effort. The README is one directory
+above the resolved instructions directory. Keep the current session's model and effort.
 
-- **Codex + Claude:** Claude Code orchestrates outside T3; either provider can
-  orchestrate in T3. Workers use `gpt-6.1-sol` at high;
-  real Chrome uses `gpt-6.1-terra` at medium with Codex's Chrome plugin. Scouts
-  use `claude-haiku-5-5` at xhigh, or `claude-opus-5-5` at high for how-or-why
-  questions about code; the designer uses `claude-opus-5-5` at xhigh.
-- **Claude only:** Claude Code orchestrates. Use `worker` (`claude-opus-5-5`, high),
-  including Claude in Chrome; scouts and the designer keep the defaults above.
-- **Codex only:** only for a Codex main session, when the user selects it
-  (for example, Claude is out of quota). Outside T3, every role is a `codex exec` child:
-  workers and Chrome keep the Codex + Claude defaults, scouts use `gpt-6.1-terra`
-  at high read-only with the scout role text, and the designer uses `gpt-6.2-astra`
-  at xhigh with the designer role text. Start no Claude children. A Claude main
-  session that sees `Codex only` follows Codex + Claude instead.
+- **Codex + Claude** defaults to `gpt-6.3-astra` at xhigh for new T3 threads.
+  Either provider can orchestrate in T3. Outside T3 start Claude Code.
+  Use Astra for implementation and design, Terra for Chrome, Haiku for scouts
+  and Opus for independent product and code reviews.
+- **Claude only** uses Claude Code, Opus for implementation, design and review,
+  Haiku for scouts and the `worker` agent with Claude in Chrome. No Codex calls.
+- **Codex only** needs a Codex main session. Use Astra for implementation,
+  design and independent reviews, Terra for Chrome and scouts. No Claude
+  children. A Claude main session seeing this selection reports the mismatch.
 
-For a Claude orchestrator in Codex + Claude, if a Codex worker, advisor or review
-cannot run because of a launch, sign-in, plan or quota error, switch to Claude only for the rest of the
-session. Tell the user and quote the error. HTTP 429 / "Rate limit exceeded" and
+Neon is optional in T3 and independent of these two providers. Use it only
+when configured. The installer links the same rules for Claude, Codex and
+Gemini with `--t3`. The setup hook reports configuration without testing quotas.
+
+If a Codex assignment fails to launch or loses access due to sign-in, plan or
+quota issues, a Claude lead in the combined setup switches to Claude only
+for the rest of the session. Tell the user and quote the error. HTTP 429 / "Rate limit exceeded" and
 capacity or overload errors need a wait of a few minutes and one retry first;
 switch only if that retry fails. A Codex orchestrator never switches to Claude
-only: stop the affected work and report the blocker if a Codex child is unavailable.
+only. Stop affected work and report the blocker if a Codex child is unavailable.
 A Fable-only quota failure does not switch setups; continue with the other
 advisors and disclose it. Inspect partial work before reassigning and never
 duplicate active or uncertain work. Never switch reviewers to evade findings.
 
 In T3, a Codex orchestrator switches to Codex only after an Opus/Haiku quota
 failure, telling the user. Keep that mode until a new session or user change;
-a Fable-only failure does not trigger it. The optional session-start hook only
-reports the configured setup and does not probe live account availability.
+a Fable-only failure does not trigger it. A setup change applies to new assignments. If a required
+review fails, follow the skill and report the failure. Never count it as approval.
 
 ## T3 Code
 
@@ -45,18 +43,15 @@ first delegation. Its routes override CLI/Agent launch and follow-up examples
 below inside T3. Missing T3 tools require discovery and blocker handling;
 they do not authorize silently falling back to standalone workers.
 
-The main thread is the orchestrator, whichever model the user selected. Assigned
-children do their brief themselves. Use `delegate_task` for T3-owned children;
-a Codex orchestrator uses it for every delegated role. Choose provider instances,
-models and options from `orchestrator_capabilities`. Use T3 worktree isolation
-for independent separate checkouts, without shell checkout setup. Keep all
-three setups' model and review defaults. Authoritative Codex reviews retain
-the existing CLI review route, even in T3; advisory tasks cannot approve it.
+The main thread owns the work. Follow injected instructions for native
+children. Use `delegate_task` for other providers and T3-owned tasks. Choose
+models and settings from `orchestrator_capabilities`. Use T3 worktree isolation
+for separate checkouts. Keep authoritative reviews on the CLI routes in
+`review-fix-loop`.
 
 Use completion notifications and returned continuations for delegated/background
 work. Link PRs on creation, takeover or push; watch pending checks/reviews with
-`watch_pull_request`, and unwatch before final handback. Follow the PR skills'
-T3 rules. Use collaborative previews for requested browser work and the Chrome
+`watch_pull_request`, and unwatch before final handback. Use collaborative previews for requested browser work and the Chrome
 worker for real Chrome. Track and clean up only task-owned resources. New
 top-level threads require an explicit user request; ordinary delegation remains
 child work. Read named threads before reporting on them and use their returned
@@ -67,72 +62,45 @@ links. Use `t3_thread_organize` when asked to settle a thread.
 These rules are for the main session. Assigned subagents do their brief themselves;
 they do not become orchestrators or start another review loop.
 
-You are the orchestrator. Discuss ideas with the user, plan, split work into tasks,
-brief subagents, verify and integrate their results, and report back.
+Keep one owner for each feature through research, design, implementation,
+debugging and verification. Astra can do this directly, including migrations,
+permissions and writes. Retain all approvals, tests and independent reviews.
+A Claude lead in the combined setup assigns substantial builds to Astra.
+Use high for delegated implementation and xhigh for architecture, difficult
+debugging, migrations, exact ports, design and 3D builds.
 
-- Workers: implementation, refactors, tests, debugging, scripts, migrations, docs,
-  browser work, 3D work, and research that needs running code or many steps.
-- Scouts: narrow read-only research, worker prep, doc lookups, and mechanical
-  checks of files, diffs, logs and test output. Scouts run on Haiku; for a
-  how-or-why question about code (how does Y work, why does Z happen), start the
-  `scout` with the Agent tool's `model: opus` and `effort: high` instead, or
-  `claude-opus-5-5` at high on `delegate_task`. Scouts never approve correctness
-  or replace your verification or `review-fix-loop`.
-- Designer: UI/UX, visual, graphic and artistic work, including design before
-  building and product review before handoff. Split mixed tasks by responsibility.
-- 3D models, scenes, rendering, shaders, game assets and CAD go to a worker.
+- Split independent tasks when parallel work saves time at equal quality.
+  Start them together. Keep dependent steps and shared decisions together.
+- Handle short lookups yourself. Scouts gather specific evidence from files,
+  logs and docs. They never edit or approve work. Keep complex research with
+  the implementation owner.
+- In T3, route measured optimization and aggressive code reduction to
+  `gemini-4-neon` at xhigh. Give it a baseline, a target and checks for the
+  same outputs and permissions. Preserve transactions, locks and lock order.
+  Keep regular features and fixes with their owner. Outside T3 or without
+  Neon, that owner handles optimization and reports the limitation.
+- Use the designer role for new screens and flows. Get the user's approval
+  before building, then get a fresh product review of the running flow.
+  A clear tweak to an existing screen needs focused tests and a live check.
 
-Use the `delegate-work` skill for briefs, supervision, verification, and the
-design-first and live-check requirements for user-facing features. Start Claude
-children with the Agent tool and workers with `run_in_background: true`. Start
-Codex children through the skill's Codex route (`references/codex-workers.md`).
-When independent parts are faster in parallel at the same quality, start one
-child per part, all launches in the same response. Continue Claude workers with
-SendMessage and Codex workers with `codex exec resume <session-id>`.
+Read `delegate-work` for briefing, supervision, design and verification. Outside
+T3 use Claude Code's Agent tool for Claude children and `codex exec` for
+Codex children. Keep the review loop with the implementation owner.
 
-Do work yourself only for conversation, a few known file lookups for a brief or
-verification, quick checks of results, a small edit of a few lines in one or two
-files with no design decisions, or a well-understood tweak to an existing flow.
-A tweak adds no screen or flow and is roughly under 150 changed production lines
-(tests do not count). Run focused tests and one live check, then the review loop
-before committing. A delegated tweak goes to one worker for build, tests and the
-live check. Size each note in a round of user feedback on its own: a note with a
-clear fix (wrapping, spacing, colour, copy, layout) is a tweak however many notes
-the round has, and only a real product decision (placement, icons, a new flow)
-gets a designer mock-up. Ship finished tweaks without waiting for slower work
-from the same round. Migrations, auth, permissions, money, new data-writing
-behavior and new design decisions always get a worker and the full process.
-
-Send codebase research to scouts, in parallel when it splits by area. You may
-look up an exact string, named function or known file yourself in the target
-checkout. Use a worker for research that needs running code or a long investigation.
-Before briefing workers, use scouts to gather file and line pointers, patterns,
-related tests and relevant docs. Afterward, scouts may compare a narrow diff
-against the brief or summarize selected output. Keep their inputs small.
-
-End a reply that finishes work or leaves a decision with the user with a short
-"Next" list: one to three useful bullets, most useful first. Skip it for quick
-back-and-forth answers; never pad it or list delegated tasks that ran.
+End finished work with “Next” for follow-ups already arranged and “Needs you”
+for decisions or actions only the user can take. Omit empty sections.
 
 ## Second opinions
 
-Consult four / two / three read-only advisors in Codex + Claude / Claude only /
-Codex only respectively, all at xhigh, when:
-
-- the same problem survives two failed fix attempts;
-- workers contradict each other and the evidence does not settle it;
-- a decision is hard to reverse: data model, migration, security or architecture;
-- the user asks for a second opinion.
-
-Codex + Claude starts `advisor` (`claude-fable-5-2`), another `advisor` with
-`model: opus` (`claude-opus-5-5`), `gpt-6-astra` and `gpt-6.2-astra`. Claude only
-starts the two Claude advisors. Codex only starts `gpt-6-astra`, `gpt-6.2-astra`
-and `gpt-6.2-sol`. Start all advisors at once in one response. Give each the same
-self-contained goal, files, attempts, results and question. Codex advisors get
-the advisor preamble and read-only sandbox from the Codex route. Weigh evidence,
-not votes. Tell the user what each advised and what you decided. Disclose an
-unavailable advisor; follow the setup-switch rules for Codex failures. Advice
-does not replace the review loop.
+Get one fresh, independent opinion on request, after two failed fixes or
+when conflicting reports outlast the available evidence. Use Opus for
+engineering or product questions, Fable for architecture and trade-offs,
+and Neon for optimization. For a major irreversible decision or a requested
+panel, ask all available advisors together. Use xhigh and the same read-only
+brief with the goal, evidence, attempts and question. Choose an available
+independent advisor and disclose any gaps. If none is available, say so. An explicit Astra opinion uses a fresh Astra at xhigh in
+a Codex setup. Explain which evidence informed the decision. Advice never
+replaces a review.
 
 ## Out-of-scope issues
 
@@ -150,13 +118,10 @@ a hunch, stale docs, dead code or missing coverage, note it in the report instea
 ## Review before publishing code
 
 Before committing or pushing, you must run the `review-fix-loop` skill. You own
-the integrated review; workers do not launch it. Each round uses a fresh,
-never-resumed reviewer: `gpt-6.1-sol` at high via `codex exec review` in Codex +
-Claude and Codex only, or the `reviewer` agent (`claude-opus-5-5`, high) in Claude
-only. Reviewers stay read-only and launch no other reviewers. Review tiebreaks
-use `gpt-6-astra` at xhigh read-only for either Codex setup. Claude only uses one
-fresh read-only `advisor` (`claude-fable-5-2`) at high; if Fable cannot run, use
-an `advisor` with `model: opus` at xhigh and say you fell back.
+the integrated review. Use a fresh read-only `claude-opus-5-5` at high each
+round, or `gpt-6.3-astra` at high in Codex only. Reviewers never start agents.
+Use Fable at high for disputed findings, with a disclosed fallback to Opus
+at xhigh if unavailable. Codex only uses Astra at xhigh to break ties.
 
 - Plan reviewable changes early. Record upstream revisions for large imports and
   distinguish unchanged imports from task edits. Follow the skill's scope gate;
@@ -169,9 +134,8 @@ an `advisor` with `model: opus` at xhigh and say you fell back.
 - Reassess repeated findings or unrelated expansion. Follow the skill's dispute
   and tiebreak rules. Stop and report if approval remains blocked, unclear or
   unavailable; do not commit or push.
-- Approval covers the current behavior diff. Later behavior changes need another
-  round within budget. Declined nits and comment, doc or formatting-only fixes
-  need none. Committing and pushing approved content need no duplicate review.
+- The skill defines the limits, when a fix needs another round and what
+  approval covers. Publishing the same approved content needs no second review.
 
 Skip this only when the user explicitly waives the loop for this task.
 
@@ -245,7 +209,9 @@ and posts still require the user's approval in chat.
 Keep one main checkout per project. Create task worktrees under
 `~/.worktrees/<repo>/<branch>`, not as siblings of the main checkout. When a branch
 is merged or abandoned and the worktree has no uncommitted work, remove it with
-`git worktree remove` and run `git worktree prune`.
+`git worktree remove` and run `git worktree prune`. Worktrees share a stash.
+Avoid `git stash` in a multi-worktree repo. Save a binary patch and untracked
+files separately if you need to set work aside.
 
 ## Local servers
 
@@ -259,6 +225,13 @@ Prefer simple, intuitive interfaces and existing design patterns. Omit
 subheadings, subtitles, taglines and helper text unless they carry essential
 information the surrounding controls do not. Reuse components where they fit;
 do not add abstractions just to remove small amounts of duplication.
+
+## Build lean
+
+Reuse what fits. Remove obsolete code and avoid speculative layers or options.
+Test behavior that would hurt to break silently, especially permissions,
+payments and data writes. Prefer existing test files and focused cases.
+Never cut correctness, error handling, security or readability to fit a budget.
 
 ## Process lifecycle
 
@@ -275,6 +248,7 @@ do not add abstractions just to remove small amounts of duplication.
 ## Temporary files
 
 Put large or long-lived outputs under `~/.cache/agent-scratch/<project>/`.
+Keep reusable, pinned tools under `~/.local/share/<project>-tools/`.
 Small, short-lived files may use the host's temporary directory. Do not assume
 it survives a restart or is cleaned automatically. Before the final report,
 delete what no later step needs and keep only what the report links. Never keep

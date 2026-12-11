@@ -168,6 +168,13 @@ test('a box count that does not match the code types nothing', async () => {
   assert.ok(boxes.every(box => !box.calls.length));
 });
 
+test('a multi-character code in one single-character box is refused before clearing or typing', async () => {
+  const field = typingLocator();
+  field.evaluate = async fn => fn({ maxLength: 1 });
+  await assert.rejects(codeWriter({}, field, quiet)('123456'), BoxCountMismatch);
+  assert.deepEqual(field.calls, []);
+});
+
 test('a single code target types like targetWriter; bad box arrays return null', async () => {
   const field = typingLocator();
   await codeWriter({}, field, quiet)('123456');

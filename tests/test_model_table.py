@@ -11,7 +11,7 @@ CLAUDE_MODEL = re.compile(r'`(claude-[\w.-]+)`(?:\s+at\s+' + EFFORTS + r')?')
 AGENT_ROWS = {
     'worker': ('Workers', 'Claude only'),
     'scout': ('Scouts', 'Codex + Claude (default)'),
-    'designer': ('Designer', 'Codex + Claude (default)'),
+    'designer': ('Designer', 'Claude only'),
     'advisor': ('Advisors', 'Codex + Claude (default)'),
     'reviewer': ('Authoritative reviewer', 'Claude only'),
 }

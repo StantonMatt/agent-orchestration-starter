@@ -116,7 +116,16 @@ export function targetWriter(tab, target, { check = async () => {}, pace = share
 // For codes only: a single target as targetWriter, or an ordered array of
 // 2-12 box targets that each get one character, with every box's own checks.
 export function codeWriter(tab, target, options = {}) {
-  if (!Array.isArray(target)) return targetWriter(tab, target, options);
+  if (!Array.isArray(target)) {
+    const write = targetWriter(tab, target, options);
+    if (!write || typeof target.evaluate !== 'function') return write;
+    return async value => {
+      assertTypeable(value);
+      if (Array.from(value).length > 1 && await target.evaluate(el => el.maxLength === 1))
+        throw new BoxCountMismatch();
+      await write(value);
+    };
+  }
   if (target.length < 2 || target.length > 12) return null;
   // Boxes must be locators or AX targets, which get pacing and checks; holes refuse.
   const writers = Array.from(target, box => box && (typeof box.pressSequentially === 'function' || 'ax' in box)
