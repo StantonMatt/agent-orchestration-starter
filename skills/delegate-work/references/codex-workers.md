@@ -13,20 +13,17 @@ Config keys: [matching CLI schema](https://github.com/openai/codex/blob/rust-v0.
 
 | Role | Model | Effort | Sandbox |
 | --- | --- | --- | --- |
-| Worker, including ordinary browser and 3D work | `gpt-6.1-sol` | high | workspace-write |
+| Worker | `gpt-6.3-astra` | high | workspace-write |
+| Complex work, design and 3D builds | `gpt-6.3-astra` | xhigh | workspace-write |
 | User's real Chrome | `gpt-6.1-terra` | medium | workspace-write |
 | Scout (Codex only) | `gpt-6.1-terra` | high | read-only |
-| Designer (Codex only), design / build | `gpt-6.2-astra` | xhigh | workspace-write |
-| Designer (Codex only), product review | `gpt-6.2-astra` | xhigh | read-only |
-| Advisors (Codex + Claude) | `gpt-6-astra`, `gpt-6.2-astra` | xhigh | read-only |
-| Advisors (Codex only) | `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.2-sol` | xhigh | read-only |
-| Review tiebreak (either Codex setup) | `gpt-6-astra` | xhigh | read-only |
+| Product review and art direction (Codex only) | `gpt-6.3-astra` | xhigh | read-only |
+| Explicit Astra opinion | `gpt-6.3-astra` | xhigh | read-only |
+| Review tiebreak (Codex only) | `gpt-6.3-astra` | xhigh | read-only |
 
-Codex + Claude adds the Fable and Opus Claude `advisor` agents to the two Codex
-advisors: four total. Claude only uses two; Codex only uses three. Start the full
-set at once in the same response, all at xhigh, with the same problem statement.
-Authoritative review uses fresh `gpt-6.1-sol` at high with `codex exec review`;
-follow [Codex reviewer](../../review-fix-loop/references/codex-reviewer.md).
+For authoritative review, use [Opus](../../review-fix-loop/references/native-reviewer.md)
+in the combined setup or [Astra](../../review-fix-loop/references/codex-reviewer.md)
+in Codex only.
 
 Prepare `~/.cache/agent-scratch/<project>/`. Write each standalone brief there
 with a file-writing tool before launching. Follow [delegate-work](../SKILL.md):
@@ -53,7 +50,7 @@ Replace example paths with literal absolute paths. Change model, effort and
 sandbox using the role table. Pass brief prose on stdin, never inside shell code.
 
 ```bash
-codex exec --cd /absolute/path/to/repo --sandbox workspace-write --model gpt-6.1-sol -c 'model_reasoning_effort="high"' -c 'sandbox_workspace_write.network_access=false' -c 'web_search="disabled"' --json --output-last-message /absolute/path/to/scratch/report.md - < /absolute/path/to/scratch/brief.md
+codex exec --cd /absolute/path/to/repo --sandbox workspace-write --model gpt-6.3-astra -c 'model_reasoning_effort="high"' -c 'sandbox_workspace_write.network_access=false' -c 'web_search="disabled"' --json --output-last-message /absolute/path/to/scratch/report.md - < /absolute/path/to/scratch/brief.md
 ```
 
 `--json` emits events; the first, `thread.started`, carries the session ID as `thread_id`. Retain it. `--output-last-message`
@@ -96,7 +93,7 @@ with its exact ID. Keep workspace, sandbox, model and effort; outer exec options
 go before `resume`:
 
 ```bash
-codex exec --cd /absolute/path/to/repo --sandbox workspace-write --model gpt-6.1-sol -c 'model_reasoning_effort="high"' -c 'sandbox_workspace_write.network_access=false' -c 'web_search="disabled"' resume SESSION_ID --json --output-last-message /absolute/path/to/scratch/follow-up-report.md - < /absolute/path/to/scratch/follow-up.md
+codex exec --cd /absolute/path/to/repo --sandbox workspace-write --model gpt-6.3-astra -c 'model_reasoning_effort="high"' -c 'sandbox_workspace_write.network_access=false' -c 'web_search="disabled"' resume SESSION_ID --json --output-last-message /absolute/path/to/scratch/follow-up-report.md - < /absolute/path/to/scratch/follow-up.md
 ```
 
 Never use `--last` or `--ephemeral` for resumable workers. Advisors and reviewers

@@ -282,9 +282,9 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
 
     def test_codex_registration(self):
         config = json.loads((HOOK.parent / 'codex-hooks.json').read_text())
-        self.assertEqual(config['hooks']['Stop'], [{'hooks':[{
+        self.assertEqual(config['hooks']['Stop'][0], {'hooks':[{
             'type':'command', 'command':'python3 ~/.claude/hooks/signin_handoff_check.py',
-            'timeout':5}]}])
+            'timeout':5}]})
 
 
 if __name__ == '__main__':

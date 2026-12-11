@@ -8,35 +8,29 @@ children do their brief themselves and start no agents or review loops.
 
 ## Main session and setups
 
-Whichever model the user picked for the main thread is the orchestrator. A
-Codex main session reads the installed global instructions and this reference;
-it does not need Claude Code's Agent tool. Use `delegate_task` for T3-owned
-workers. A Codex main session uses it for every delegated role, including
-Claude scouts, designers and advisors. Do not replace these with native Codex
-subagents. A Claude main session may use named Claude agents for scouts and
-advisors; T3-owned workers and designers use this route.
+Keep the main session's selection. Use native children when the host directs
+and `delegate_task` for other providers, separate checkouts or T3-owned work.
+The main session can implement and verify a feature end to end. Follow
+the active setup and README Roles table.
 
-Use the README role table and active setup without changing its models:
+- **Codex + Claude** uses Astra for builds and design, Terra for Chrome,
+  Haiku for scouting and Opus for product and code review.
+- **Claude only** uses Opus for builds, design, Chrome and reviews, and Haiku
+  for scouts. No Codex launches.
+- **Codex only** needs a Codex main session. Use Astra for builds, design and
+  reviews and Terra for Chrome and scouts. No Claude launches.
 
-- **Codex + Claude:** Sol implementation, Terra Chrome, Haiku scouts, Opus
-  designer, and the four listed advisors.
-- **Claude only:** Opus workers (including browser and 3D), Haiku scouts, Opus
-  designer, and the two Claude advisors. No Codex launches.
-- **Codex only:** Sol workers, Terra Chrome and scouts, Astra designer, and
-  the three Codex advisors. No Claude launches.
-
-In T3, Codex + Claude supports a main session from either provider. Codex only
-requires a Codex main session. A Claude main session seeing Codex only follows
-Codex + Claude instead. A Codex orchestrator never switches to Claude only;
-unavailable Codex work is blocked. Follow the global setup failure rules.
+When available, Neon at xhigh handles measured optimization and aggressive
+code reduction in any setup. Supply the same project rules and require
+before and after results. Check the installed Gemini instructions on the
+execution host. A missing specialist never justifies dropping verification.
 
 ## Discover and select
 
 Call `orchestrator_capabilities` once before the first delegation. Pick the
 provider instance, model and supported option names from that live catalog;
 never assume instance IDs. Recheck after an error or user-requested provider
-change. Use `reasoningEffort` for Codex and `effort` for Claude only when the
-catalog offers those options. Never enable Claude fast mode by default.
+change. Use only effort options the provider offers. Never enable Claude fast mode by default.
 Unavailable requested providers, models or settings must be reported; do not
 silently substitute a different selection.
 
@@ -55,7 +49,7 @@ Use `role: implementation`, `mode: async` and a unique `clientRequestId` for a
 worker, with explicit `target.providerInstanceId`, `target.model` and catalog
 options. Include the named role definition's full body, without frontmatter,
 for scouts, designers, advisors and Claude workers: a role label does not load
-an installed agent definition. Give Codex workers the shared execution rules.
+an installed agent definition. Give Codex and Neon workers the shared execution rules.
 For independent parts, compose the briefs first and submit all calls together.
 
 Retain each `taskId`, `childThreadId`, request ID and launch time. On a lost
@@ -179,8 +173,11 @@ retain its handle. In Claude Code use Bash `run_in_background: true`, never
 shell `&`, `nohup`, `setsid` or `disown`. In T3, use `t3_background_wait` with
 the returned background handle when offered; follow its continuation instead
 of polling. A Codex process handle uses its harness's supported wait mechanism.
-Do not claim T3 children have CLI memory limits, shared agent slots or guaranteed
-subtree cleanup. Use `heavy` for permitted heavy finite jobs if installed.
+A child's `nohup`, `setsid` or `&` processes can die when its turn ends. A child
+starts anything that must outlive its turn (for example a fixture server another
+task will use) as `systemd-run --user --unit=<name>` on Linux and reports the
+unit name; elsewhere it reports that the process will not outlive the turn. Do not claim T3 children have CLI memory limits, shared agent slots or
+guaranteed subtree cleanup. Use `heavy` for permitted heavy finite jobs if installed.
 
 Report the actual error and stop affected work on launch, authentication,
 model or quota failure. For a terminal transient rate-limit/capacity failure
@@ -192,7 +189,7 @@ setups. Follow the active setup's fallback rules and disclose any switch.
 
 For a Codex main session in Codex + Claude, an Opus/Haiku quota failure switches
 the session to Codex only; tell the user and use that column for later scout,
-designer and advisor work. Stay there until a new session or an explicit user
+designer, reviewer and advisor assignments. Stay there until a new session or an explicit user
 change. A Fable-only failure does not trigger this switch. The setup hook
 reports configuration only and never asserts live account availability.
 
@@ -208,25 +205,25 @@ ending or cancelling a child does not prove those sessions were released.
 
 Select each role's model/effort from the README table and the live catalog.
 Designer briefs name design, build or product-review mode, scope and permissions.
-Advisors get the same problem, attempts, evidence and read-only question. Launch
-the setup's four/two/three advisors together only at the existing triggers;
-weigh evidence centrally and disclose unavailable advisors.
+Use one independent advisor for a specific second opinion and all available
+advisors together for a requested panel or major irreversible decision.
+Give them the same problem, attempts, evidence and read-only question.
 
-3D uses the starter's worker model and designer for visual direction; do not
-silently import a different 3D model. When appearance matters, get a visual
-brief before building, then capture fixed camera angles and an animation
-recording when applicable. Use a fresh read-only designer task for each render
-review, up to three rounds before taking unresolved visual decisions to the
-user. Engineering-only work skips visual direction. Code still needs the
-authoritative review loop before publication.
+For visual 3D work, get an independent art brief first. The builder uses
+xhigh. The art director uses the designer role with Opus at xhigh or, in
+Codex only, Astra at xhigh. Compare renders from fixed angles and record
+animation. Get a fresh read-only review each round, up to three rounds
+before taking unresolved visual decisions to the user. Engineering work
+skips art direction. Keep the code review before publication.
 
 ## Browser and visuals
 
 For requested browser work without a need for real Chrome, use `preview_status`
 first, then `preview_open` if no suitable tab can be automated. Prefer snapshot
 locators. Correct actionable errors; switch only when tools are absent, opening
-reports unsupported, the user asks, or two calls fail on one step (quote the
-error). Collaborative previews do not inherit Chrome logins.
+reports unsupported, the user asks, two calls fail on one step (quote the
+error), or the job is scripted bulk work (see delegate-work's Start workers).
+Collaborative previews do not inherit Chrome logins.
 
 For real Chrome, existing user tabs or a Chrome request, use the Chrome worker
 in the role table and include `Use @Chrome; first read` plus the installed
@@ -247,12 +244,11 @@ asked to retain.
 
 ## Reviews, PRs and thread hygiene
 
-Read review-fix-loop's T3 runtime section. Authoritative Codex rounds stay on
-the existing CLI review route, with fresh reviewers, stable inputs and before/
-after fingerprints. Claude only keeps its native reviewer route. Delegated
-advisory reviews cannot approve the loop. Every delegated advisory review or
-recheck is a fresh `delegate_task` with its brief, findings and objections;
-never send a continuation to its backing thread for another review round.
+Follow review-fix-loop's T3 runtime instructions for authoritative CLI
+review. Use fresh read-only Opus processes, or Astra in Codex only. Capture
+and verify each round's fingerprint. Advisory reviews cannot approve the
+loop. Each delegated review or recheck needs a new `delegate_task` with
+the brief, findings and objections. Never resume a reviewer.
 
 When available, use `pull_request_*` tools instead of `gh` for PR operations,
 and `ci_logs`/`ci_rerun` for checks. CLI examples in PR skills are fallbacks.
@@ -275,8 +271,7 @@ Read a named thread with `t3_thread_read` before answering about it. Use
 returned `link`, not a bare ID. Preserve title wording; no title-marker plugin
 is required. After cancellation, inspect child progress for resource cleanup.
 At completion remove only clean, merged/abandoned task worktrees, keeping any
-uncommitted or uncertain work. End finished work or decision replies with the
-global one-to-three-bullet Next list, without an inventory of delegated tasks.
+uncommitted or uncertain work. Distinguish scheduled follow-ups from decisions for the user.
 
 When only the user can supply a login, token, PIN or similar secret, use
 `request_secret` rather than asking for it in chat or including it in a handoff.

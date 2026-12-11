@@ -1,6 +1,6 @@
 ---
 name: advisor
-description: Read-only independent second opinion for a stuck problem or hard-to-reverse decision. Fable by default; the orchestrator starts a second instance with model opus for an Opus opinion.
+description: Read-only independent second opinion for a stuck problem or hard-to-reverse decision. Use Fable by default or override the model for an Opus opinion.
 model: claude-fable-5-2
 effort: xhigh
 disallowedTools: Edit, Write, NotebookEdit, Agent

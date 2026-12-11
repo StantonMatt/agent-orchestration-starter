@@ -1,11 +1,13 @@
 ---
 name: delegate-work
-description: Delegate implementation, refactors, tests, debugging, scripts, docs, research that needs running code, browser tasks and 3D work, then verify and integrate the results. Simple read-only questions and summaries go to scout.
+description: Brief, supervise and verify independent workers, specialist assignments, browser tasks, new UI flows and 3D work.
 ---
 
 # Delegate work
 
-You are the orchestrator: plan, brief, supervise, verify and integrate. Workers do the assigned work. The main session owns the integrated change and review loop. Child agents do their brief themselves; native subagents cannot start subagents.
+Own a coherent task through verification. Delegate independent work when it
+saves time, or use a specialist. Children do their brief themselves. The main
+session integrates results and owns the review loop.
 
 ## T3 runtime
 
@@ -17,20 +19,30 @@ after supported discovery, not permission to duplicate work through a CLI.
 
 ## Start workers
 
-Read the active setup in the global instructions. In **Codex + Claude** and **Codex only**, use `gpt-6.1-sol` at high through the [Codex route](references/codex-workers.md). In **Claude only**, use the Agent tool with `subagent_type: "worker"` and `run_in_background: true`; the worker uses `claude-opus-5-5` at high. Retain handles and use completion notifications where available. For independent parts, put all launches in one response. Do useful independent work or yield while they run; do not poll in a loop or launch monitoring agents.
+Use the active setup. With Codex, use `gpt-6.3-astra` through the
+[Codex route](references/codex-workers.md) outside T3. In **Claude only**,
+use the `worker` agent with `claude-opus-5-5`. Use high for routine assignments
+and xhigh for complex work and 3D. Retain handles and use completion
+notifications. Launch independent parts together. Do useful work or yield
+while they run.
 
-In Claude Code, never detach commands yourself: launch each Codex command with Bash `run_in_background: true`. A Codex CLI main session uses the bounded parallel shell recipe in the Codex route when no tracked background tool is available. Real Chrome work uses `gpt-6.1-terra` at medium with Codex's Chrome plugin in Codex + Claude and Codex only; Claude only uses a `worker` with Claude in Chrome. Give Chrome workers the [Chrome reference](references/chrome.md) and keep the browser safety rules below.
+In Claude Code, never detach commands yourself: launch each Codex command with Bash `run_in_background: true`. A Codex CLI main session uses the bounded parallel shell recipe in the Codex route when no tracked background tool is available. Real Chrome work uses `gpt-6.1-terra` at medium with Codex's Chrome plugin in Codex + Claude and Codex only; Claude only uses a `worker` with Claude in Chrome. Give Chrome workers the [Chrome reference](references/chrome.md) and keep the browser safety rules below. Repetitive form or dialog work over dozens of rows hits Chrome plugin timeouts; give it to a worker with its own headless Playwright instead, when that worker can sign in there itself.
 
 ## Briefs
 
-Use read-only scouts for narrow preparation first, in parallel where it splits: `scout` (`claude-haiku-5-5`, xhigh) in Codex + Claude and Claude only; `gpt-6.1-terra` at high with the scout role text in Codex only. Include their file/line pointers, patterns, related tests and relevant docs in the worker brief.
+Use a scout only for a specific read-only lookup worth delegating. Choose
+`claude-haiku-5-5` at xhigh or, in Codex only, `gpt-6.1-terra` at high.
 
 Workers do not see the parent conversation. Each brief must stand alone:
 
 - **Goal:** what to achieve and why, in a sentence or two.
 - **Context:** assigned role, absolute checkout/worktree path, relevant instructions, baseline Git status, prior results, files, functions and commands. Point to paths rather than pasting files.
 - **Constraints:** exact permitted files, conventions, out-of-scope work and expected elapsed budget.
+- **Size.** For builds, estimate net production and test lines separately
+  from the smallest correct change or a similar feature plus about a third.
+  Tell workers to explain overruns and preserve correctness and readability.
 - **Done when:** concrete acceptance criteria and the checks to run.
+- **Stops:** list only real stops, each with its reason and a near miss that doesn't count, for example "stop if the site shows an account-lock or forced-reset screen, because another attempt could lock the account; the usual 'Forgot password?' link doesn't count". Leave everything else to the worker's judgment; when a worker asks whether a stop applies, answer from the task's intent.
 
 Include these execution rules:
 
@@ -71,21 +83,37 @@ Give each worker full context for its part and the same report format. Inspect t
 
 ## User-facing features
 
-Size the process to the change. A tweak changes an existing screen or flow without adding one, in roughly under 150 changed production lines. Within the global instructions' limits, the orchestrator may make a tweak itself. Run tests for touched code and one live check at the main screen size, with a screenshot; skip design approval and the full walk and designer review below. When unsure, choose a category and tell the user in one line.
+Treat each feedback item separately. For a clear change to an existing
+screen in a direction the user gave, run focused tests and a live check at
+the main screen size with a screenshot. New flows and unresolved design
+choices get the full process.
 
-Everything else gets the full process:
-
-1. Have the designer design screens, states and interaction rules before building: `designer` (`claude-opus-5-5`, xhigh) in Codex + Claude and Claude only; `gpt-6.2-astra` at xhigh with the designer role text in Codex only. Get the user's approval. Workers build the approved design; do not invent interaction rules in briefs.
-2. Split by feature, not layer. Give one worker a whole flow through server, client logic, UI wiring and tests so one owner sees the seams.
+1. Use Astra at xhigh for design, or the Opus `designer` at xhigh in Claude
+   only. With Claude available, use Fable at xhigh only when requested.
+   Include the designer instructions. Show the screens, states and interactions
+   for user approval before building.
+2. Give one owner a whole flow through server, client logic, UI and tests.
 3. For several features or roughly over 1,500 changed lines, propose shipping in small slices before starting.
-4. Before handoff, run the app with realistic data, roles and permissions. Follow project instructions; disclose anything you could not reproduce. Have a worker walk the user's actual browser flow at the sizes users need, with screenshots; use the Chrome route above for the user's real Chrome. Have the setup's designer review the running flow, read-only in product-review mode. Fix findings and give the user the walked checklist and screenshots.
+4. Before handoff, run the app with realistic data, roles and permissions. Follow project instructions; disclose anything you could not reproduce. Walk the user's actual browser flow at the sizes users need, with screenshots; use the Chrome route above for the user's real Chrome. Get a fresh read-only product review using the designer role with Opus at xhigh, or Astra at xhigh in Codex only. Fix findings and give the user the walked checklist and screenshots.
 5. If account or server state is hard to reach, add or reuse a dev-only way to force it and document it in the project's instructions.
 
 Stubbed tests, mock-data previews and code review do not replace the live check. `review-fix-loop` reviews the diff, not the experience.
 
+## Optimization
+
+For a Neon assignment, name the workload, baseline and target. Require
+comparable before and after measurements and proof of equivalent results,
+including permission boundaries. For code reduction, count net lines
+removed and verify the same behavior.
+
 ## After a worker finishes
 
 Read the whole report and inspect `git status` and the actual staged, unstaged and untracked diff. Re-run key checks yourself or assign independent verification. Do not trust the report alone. On failure or cancellation, inspect partial changes and cleanup before retrying or splitting the assignment.
+
+Compare net production and test lines separately against the brief, including
+untracked files. If either exceeds twice its estimate without a concrete
+reason, return it once for trimming before review. In T3 give the follow-up
+the original brief, work and measurements. Never trim necessary safeguards.
 
 Run [review-fix-loop](../review-fix-loop/SKILL.md) before an otherwise-authorized commit or push. Keep review fixes minimal: fix the described case and only siblings with the same defect in changed code. Prefer deleting or narrowing to adding locks, caches, helpers or options. Add one focused regression only when needed. Decline out-of-scope work or nits in one line. Inspect diff growth, including untracked files, and cut first.
 

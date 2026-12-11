@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgentChromeStarter } from '../scripts/agent-chrome.mjs';
+import { createAgentChromeStarter, createDialogClicker, createAgentChromeFinisher, createAgentTabOpener, openAgentTab, registerAgentChrome } from '../scripts/agent-chrome.mjs';
 
 const agentProfile = { id: 'agents', type: 'extension', family: 'chrome', profileName: 'Agent Use' };
 const otherProfiles = [
@@ -9,7 +9,7 @@ const otherProfiles = [
   { ...agentProfile, id: 'edge', family: 'edge' },
 ];
 
-function fixture({ lists = [[...otherProfiles, agentProfile]], grouped = false, groupFails = false, openFails = false } = {}) {
+function fixture({ lists = [[...otherProfiles, agentProfile]], grouped = false, groupFails = false, openFails = false, ignoreAssignments = false } = {}) {
   let clock = 0, calls = 0;
   const events = [], output = [];
   const tab = { id: 'opaque-tab', goto: async url => events.push(['goto', url]) };
@@ -37,6 +37,9 @@ function fixture({ lists = [[...otherProfiles, agentProfile]], grouped = false, 
     list: async () => lists[Math.min(calls++, lists.length - 1)],
     get: async id => { events.push(['get', id]); return browser; },
   } };
+  if (ignoreAssignments) browser.tabs = new Proxy(browser.tabs, { set: () => true });
+  const created = new Set();
+  registerAgentChrome(browser, { created, say: () => {} });
   const start = createAgentChromeStarter({
     runtime: () => Object.freeze({ write: value => output.push(value) }),
     loadRuntime: async () => ({ setupBrowserRuntime: async () => agent }),
@@ -48,7 +51,7 @@ function fixture({ lists = [[...otherProfiles, agentProfile]], grouped = false, 
     wait: async ms => { clock += ms; },
     pollTimeoutMs: 500,
   });
-  return { start, events, output, browser, tab, agent };
+  return { start, events, output, browser, tab, agent, created };
 }
 
 test('selects exactly the Chrome extension/profile and names session before opening', async () => {
@@ -93,7 +96,7 @@ test('spawning unavailable reports manual opener and never touches another profi
 
 test('connection wait has a deadline and never substitutes a user profile', async () => {
   const f = fixture({ lists: [otherProfiles] });
-  await assert.rejects(f.start({ sessionName: 'Test' }), /Run python3.*open_agent_chrome/);
+  await assert.rejects(f.start({ sessionName: 'Test' }), /did not connect in time.*startAgentChrome again once.*delegate-work\/scripts\/open_agent_chrome/);
   assert.deepEqual(f.events, [['open', 'Agent Use']]);
 });
 
@@ -112,4 +115,309 @@ test('grouping warning cannot fail startup even when the caller logger throws', 
   const f = fixture({ groupFails: true });
   const result = await f.start({ sessionName: 'Test', log: () => { throw new Error('logger failed'); } });
   assert.equal(result.tab, f.tab);
+});
+
+test('startup records its own tab even when the proxy silently ignores assignments', async () => {
+  for (const grouped of [false, true]) {
+    const f = fixture({ ignoreAssignments: true, grouped });
+    const original = f.browser.tabs.new;
+    await f.start({ sessionName: 'Test' });
+    assert.equal(f.browser.tabs.new, original);
+    assert.deepEqual([...f.created], [f.tab.id]);
+  }
+});
+
+function dialogFixture(type, { late = false } = {}) {
+  let resolve, polls = 0, pending = false;
+  const events = [], output = [];
+  const complete = (choice, ...args) => {
+    assert.equal(pending, true, 'dialog must be handled while action is pending');
+    events.push([choice, ...args]);
+    pending = false;
+    resolve();
+  };
+  const dialog = { type, dismiss: async () => complete('dismiss'), accept: async (...args) => complete('accept', ...args) };
+  const tab = { getJsDialog: async () => {
+    polls++;
+    return late && polls < 3 ? undefined : dialog;
+  } };
+  const action = () => {
+    events.push(['click']);
+    pending = true;
+    return new Promise(done => { resolve = done; });
+  };
+  const click = createDialogClicker({ wait: async ms => { assert.equal(ms, 20); }, say: value => output.push(value) });
+  return { click, tab, action, events, output };
+}
+
+test('polls for a delayed alert and dismisses it while the click is pending', async () => {
+  const f = dialogFixture('alert', { late: true });
+  assert.deepEqual(await f.click(f.tab, f.action), { dialog: 'alert' });
+  assert.deepEqual(f.events, [['click'], ['dismiss']]);
+  assert.deepEqual(f.output, [{ dialog: 'alert' }]);
+});
+
+test('handles confirms only with the explicit accept/dismiss choice', async () => {
+  for (const choice of ['accept', 'dismiss']) {
+    const f = dialogFixture('confirm');
+    assert.deepEqual(await f.click(f.tab, f.action, { confirm: choice }), { dialog: 'confirm' });
+    assert.deepEqual(f.events, [['click'], [choice]]);
+  }
+  const f = dialogFixture('confirm');
+  await assert.rejects(f.click(f.tab, f.action), /Confirm dismissed: no confirm choice/);
+  assert.deepEqual(f.events, [['click'], ['dismiss']]);
+});
+
+test('accepts prompts with supplied text including an empty string, otherwise dismisses and throws', async () => {
+  for (const text of ['private text', '']) {
+    const f = dialogFixture('prompt');
+    assert.deepEqual(await f.click(f.tab, f.action, { prompt: text }), { dialog: 'prompt' });
+    assert.deepEqual(f.events, [['click'], ['accept', text]]);
+    assert.deepEqual(f.output, [{ dialog: 'prompt' }]);
+  }
+  const f = dialogFixture('prompt');
+  await assert.rejects(f.click(f.tab, f.action), /Prompt dismissed: no prompt text/);
+  assert.deepEqual(f.events, [['click'], ['dismiss']]);
+});
+
+test('dismisses beforeunload and returns null when the action has no dialog', async () => {
+  const f = dialogFixture('beforeunload');
+  assert.deepEqual(await f.click(f.tab, f.action), { dialog: 'beforeunload' });
+  assert.deepEqual(f.events, [['click'], ['dismiss']]);
+  assert.deepEqual(await f.click({ getJsDialog: async () => undefined }, async () => {}), { dialog: null });
+});
+
+test('no-dialog clicks finish when the action settles while dialog lookup is still pending', async () => {
+  let settle, queried = false;
+  const click = createDialogClicker({ say: () => {} });
+  const result = click({ getJsDialog: () => { queried = true; return new Promise(() => {}); } },
+    () => new Promise(resolve => { settle = resolve; }), { timeoutMs: 200 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queried, true);
+  settle();
+  assert.deepEqual(await result, { dialog: null });
+});
+
+test('no-dialog clicks do not wait for the next polling interval', async () => {
+  let settle, waiting;
+  const reachedWait = new Promise(resolve => { waiting = resolve; });
+  const click = createDialogClicker({ say: () => {}, wait: () => { waiting(); return new Promise(() => {}); } });
+  const result = click({ getJsDialog: async () => undefined }, () => new Promise(resolve => { settle = resolve; }), { timeoutMs: 200 });
+  await reachedWait;
+  settle();
+  assert.deepEqual(await result, { dialog: null });
+});
+
+test('preserves action errors and bounds a hung action/dialog query', async () => {
+  const click = createDialogClicker({ say: () => {} });
+  const error = new Error('Click failed at https://example.com/?mode=edit');
+  await assert.rejects(click({ getJsDialog: async () => undefined }, async () => {
+    throw error;
+  }), caught => caught === error);
+  let polls = 0;
+  await assert.rejects(click({ getJsDialog: () => { polls++; return new Promise(() => {}); } },
+    () => new Promise(() => {}), { timeoutMs: 10 }), /timed out/);
+  assert.equal(polls, 1);
+});
+
+test('rejects invalid dialog options before starting the action', async () => {
+  const click = createDialogClicker();
+  for (const options of [{ confirm: true }, { prompt: 1 }, { timeoutMs: 0 }])
+    await assert.rejects(click({}, () => assert.fail('must not click'), options));
+});
+
+function finishFixture({ closeFails = false, closeHangs = false } = {}) {
+  const events = [], output = [], created = new Set(['new', 'keep']);
+  const rows = ['new', 'keep', 'claimed'].map((id, i) => ({ id, providerTabId: JSON.stringify(['instance', 40 + i]), title: id, url: 'about:blank' }));
+  const tabs = Object.fromEntries(rows.map(info => [info.id, {
+    id: info.id,
+    close: async () => {
+      assert.notEqual(info.id, 'claimed');
+      events.push(['close', info.id]);
+      if (closeFails) throw new Error('close refused');
+      if (closeHangs) await new Promise(() => {});
+      rows.splice(rows.indexOf(info), 1);
+    },
+    markHandoff: async () => events.push(['keep', info.id]),
+    goto: async url => { events.push(['goto', info.id, url]); info.url = url; },
+    capabilities: { get: async () => { events.push(['CDP access']); assert.fail('cleanup must not change page handlers'); } },
+  }]));
+  const browser = {
+    tabs: { list: async () => [...rows], get: async id => tabs[id] },
+    capabilities: { get: async name => {
+      assert.equal(name, 'management');
+      return { tabs: {
+        query: async () => rows.map(info => ({ id: Number(JSON.parse(info.providerTabId)[1]), groupId: info.groupId ?? -1,
+          windowId: 'windowId' in info ? info.windowId : 1, title: info.title, url: info.url })),
+        remove: async id => { events.push(['remove', id]); assert.fail('cleanup must not remove through management'); },
+      } };
+    } },
+    user: { openTabs: () => assert.fail('must not inspect tabs outside the session') },
+  };
+  const finish = createAgentChromeFinisher({ getSessions: () => [{ browser, created, say: value => output.push(typeof value === 'string' ? value : { ...value }) }], timeoutMs: 10 });
+  return { finish, events, output, browser, tabs, created, rows };
+}
+
+test('finish closes only created tabs and marks kept tabs, preserving claimed user tabs', async () => {
+  const f = finishFixture();
+  assert.deepEqual(await f.finish({ keep: [f.tabs.keep] }), { closed: 1, kept: 1, failed: 0 });
+  assert.deepEqual(f.events, [['close', 'new'], ['keep', 'keep']]);
+  assert.deepEqual(f.output, [{ closed: 1, kept: 1, failed: 0 }]);
+  // A previous handoff closes on the next finish once its blocker is resolved.
+  assert.deepEqual(await f.finish(), { closed: 1, kept: 0, failed: 0 });
+  assert.deepEqual(f.rows.map(row => row.id), ['claimed']);
+});
+
+test('finish leaves a window\'s last tab on about:blank instead of closing the window', async () => {
+  const f = finishFixture();
+  f.rows[0].windowId = 2; // 'new' is alone in its window
+  assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 0, kept: 1, failed: 0, blanked: 1 });
+  assert.deepEqual(f.events, [['goto', 'new', 'about:blank'], ['keep', 'keep']]);
+  assert.ok(!f.created.has('new'), 'the blank placeholder is no longer ours to clean up');
+  // Unknown window state is treated as the last tab.
+  const g = finishFixture();
+  g.rows[0].windowId = undefined;
+  assert.deepEqual(await g.finish({ keep: ['keep'] }), { closed: 0, kept: 1, failed: 0, blanked: 1 });
+  const h = finishFixture();
+  h.browser.capabilities.get = async () => { throw new Error('no management'); };
+  assert.deepEqual(await h.finish({ keep: ['keep'] }), { closed: 0, kept: 1, failed: 0, blanked: 1 });
+});
+
+test('finish counts listing and handoff errors without closing the kept tab', async () => {
+  const f = finishFixture();
+  f.tabs.keep.markHandoff = async () => { throw new Error('refused'); };
+  assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 1, kept: 0, failed: 1 });
+  f.browser.tabs.list = async () => { throw new Error('unavailable'); };
+  assert.deepEqual(await f.finish(), { closed: 0, kept: 0, failed: 1 });
+});
+
+test('explicit opener records ownership without assigning to the plugin proxy', async () => {
+  const f = finishFixture();
+  const created = new Set();
+  const original = async () => f.tabs.new;
+  f.browser.tabs = new Proxy({ ...f.browser.tabs, new: original }, { set: () => true });
+  registerAgentChrome(f.browser, { say: () => {}, created });
+  registerAgentChrome(f.browser, { say: () => {} });
+  assert.equal(f.browser.tabs.new, original);
+  await openAgentTab(undefined, { browser: f.browser });
+  assert.deepEqual([...created], ['new']);
+  assert.deepEqual(await createAgentChromeFinisher({ getSessions: () => [{ browser: f.browser, created, say: () => {} }] })(),
+    { closed: 1, kept: 0, failed: 0 });
+  assert.deepEqual(f.rows.map(row => row.id), ['keep', 'claimed']);
+  assert.equal(registerAgentChrome(f.browser), f.browser);
+});
+
+test('registration shares ownership when a browser is selected again', async () => {
+  const created = new Set();
+  const browser = id => ({ browserId: 'same-profile', tabs: { new: async () => ({ id }) } });
+  const first = registerAgentChrome(browser('first'), { created, say: () => {} });
+  const second = registerAgentChrome(browser('second'), { say: () => {} });
+  await openAgentTab(undefined, { browser: first });
+  await openAgentTab(undefined, { browser: second });
+  assert.deepEqual([...created], ['first', 'second']);
+});
+
+test('explicit opener records a tab before navigation fails', async () => {
+  const f = finishFixture();
+  f.created.clear();
+  f.browser.tabs.new = async () => f.tabs.new;
+  f.tabs.new.goto = async () => { throw new Error('navigation failed'); };
+  const open = createAgentTabOpener({ getSession: () => ({ browser: f.browser, created: f.created, say: () => {} }), timeoutMs: 10 });
+  await assert.rejects(open('https://example.com'), /navigation failed/);
+  assert.ok(f.created.has('new'));
+  assert.deepEqual(await f.finish(), { closed: 1, kept: 0, failed: 0 });
+});
+
+test('unavailable or timed-out tab handles never fall back to management removal', async () => {
+  for (const hangs of [false, true]) {
+    const f = finishFixture({ closeFails: true });
+    f.browser.tabs.get = async id => {
+      if (id !== 'new') return f.tabs[id];
+      if (hangs) await new Promise(() => {});
+      throw new Error('handle unavailable');
+    };
+    assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 0, kept: 1, failed: 1 });
+    assert.deepEqual(f.events, [['keep', 'keep']]);
+  }
+});
+
+test('claimed user tabs in an owned group remain open', async () => {
+  const f = finishFixture();
+  f.rows.forEach(row => { row.groupId = 7; });
+  f.tabs.claimed.close = async () => { f.events.push(['close', 'claimed']); f.rows.pop(); };
+  assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 1, kept: 1, failed: 0 });
+  assert.deepEqual(f.events, [['close', 'new'], ['keep', 'keep']]);
+  assert.ok(f.rows.some(row => row.id === 'claimed'));
+});
+
+test('failed or timed-out closes never modify the page or remove through management', async () => {
+  for (const options of [{ closeFails: true }, { closeHangs: true }]) {
+    const f = finishFixture(options);
+    assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 0, kept: 1, failed: 1 });
+    assert.deepEqual(f.events, [['close', 'new'], ['keep', 'keep']]);
+    assert.ok(f.output.some(value => typeof value === 'string' && value.includes('new')));
+  }
+});
+
+test('a synchronous confirm then alert chain is handled until the click settles', async () => {
+  let resolve, current;
+  const events = [];
+  const alert = { type: 'alert', dialogId: 'alert-2', dismiss: async () => { events.push('alert dismissed'); current = undefined; resolve(); } };
+  const confirm = { type: 'confirm', dialogId: 'confirm-1', accept: async () => { events.push('confirm accepted'); current = alert; } };
+  const click = createDialogClicker({ say: () => {} });
+  const result = await click({ getJsDialog: async () => current }, () => {
+    current = confirm;
+    return new Promise(done => { resolve = done; });
+  }, { confirm: 'accept', timeoutMs: 30 });
+  assert.deepEqual(result, { dialog: 'alert' });
+  assert.deepEqual(events, ['confirm accepted', 'alert dismissed']);
+});
+
+test('chained dialogs are handled once even when the same dialog ID is returned in new objects', async () => {
+  let resolve, accepted = 0, polls = 0;
+  const confirm = { type: 'confirm', dialogId: 'same-confirm', accept: async () => { accepted++; } };
+  const alert = { type: 'alert', dialogId: 'next-alert', dismiss: async () => { resolve(); } };
+  const click = createDialogClicker({ say: () => {}, wait: async () => {} });
+  const result = await click({ getJsDialog: async () => ++polls <= 3 ? { ...confirm } : alert },
+    () => new Promise(done => { resolve = done; }), { confirm: 'accept', timeoutMs: 200 });
+  assert.equal(accepted, 1);
+  assert.deepEqual(result, { dialog: 'alert' });
+});
+
+test('a refused confirm still allows the next alert to be dismissed before throwing', async () => {
+  let resolve, current;
+  const events = [];
+  const alert = { type: 'alert', dismiss: async () => { events.push('alert dismissed'); resolve(); } };
+  const confirm = { type: 'confirm', dismiss: async () => { events.push('confirm dismissed'); current = alert; } };
+  const click = createDialogClicker({ say: () => {} });
+  await assert.rejects(click({ getJsDialog: async () => current }, () => {
+    current = confirm;
+    return new Promise(done => { resolve = done; });
+  }, { timeoutMs: 200 }), /Confirm dismissed: no confirm choice/);
+  assert.deepEqual(events, ['confirm dismissed', 'alert dismissed']);
+});
+
+test('finish is a no-op in a fresh kernel and in a registered session with no created tabs', async () => {
+  const fresh = await import('../scripts/agent-chrome.mjs?empty-kernel');
+  assert.deepEqual(await fresh.finishAgentChrome(), { closed: 0, kept: 0, failed: 0 });
+  const f = finishFixture();
+  f.created.clear();
+  f.browser.tabs.list = () => assert.fail('an empty registry must not access Chrome');
+  assert.deepEqual(await f.finish(), { closed: 0, kept: 0, failed: 0 });
+});
+
+test('helpers used without startup print through the runtime writer', async t => {
+  const written = [];
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'nodeRepl');
+  globalThis.nodeRepl = { write: (...values) => written.push(values) };
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'nodeRepl', saved); else delete globalThis.nodeRepl; });
+  const browser = { browserId: 'redaction-check', tabs: {
+    new: async () => ({ id: 'tab', goto: async () => {} }),
+    list: async () => { throw new Error('no list'); },
+  }, capabilities: { get: async () => { throw new Error('no management'); } } };
+  registerAgentChrome(browser, { sessionName: 'Redaction check' });
+  await openAgentTab('https://example.com/?token=private-secret', { browser });
+  assert.deepEqual(written, [['Chrome tab grouping failed; continuing in this tab.']]);
+  await createDialogClicker()({ getJsDialog: async () => undefined }, async () => {});
+  assert.deepEqual(written.at(-1), [{ dialog: null }]);
 });

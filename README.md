@@ -1,43 +1,51 @@
 # Agent orchestration starter
 
 A starter trimmed from a real working setup for Claude Code, Codex CLI and T3 Code.
-The main session plans and delegates; role-specific children do
-scoped work, and a fresh reviewer checks each review round before commits.
-Read it and adapt it rather than installing it blind.
+Astra can take a feature from the first design through verification. Bring in
+specialists where they help and get an independent review before committing.
+Read the rules and adapt them before installing.
 
 ## Roles
 
 | Role | Codex + Claude (default) | Claude only | Codex only |
 |---|---|---|---|
-| Orchestrator (main session) | Claude Code; either provider in T3 | Claude Code | Codex |
-| Workers (implementation, refactors, tests, debugging, scripts, docs, browser, 3D) | `gpt-6.1-sol` at high, run as `codex exec` | `worker` agent, `claude-opus-5-5` at high | `gpt-6.1-sol` at high, `codex exec` |
-| Chrome work (Agent Use profile by default) | `gpt-6.1-terra` at medium with Codex's Chrome plugin | `worker` agent with Claude in Chrome | `gpt-6.1-terra` at medium with Codex's Chrome plugin |
-| Scouts (read-only research) | `scout` agent, `claude-haiku-5-5` at xhigh | same | `gpt-6.1-terra` at high, read-only `codex exec`, with the `scout` role text |
-| Designer | `designer` agent, `claude-opus-5-5` at xhigh | same | `gpt-6.2-astra` at xhigh, `codex exec`, with the `designer` role text |
-| Advisors (4 / 2 / 3, all xhigh, all started at once) | `advisor` (`claude-fable-5-2`), `advisor` with `model: opus`, `gpt-6-astra`, `gpt-6.2-astra` | Fable and Opus `advisor` agents | `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.2-sol` |
-| Authoritative reviewer (fresh each round) | Codex `gpt-6.1-sol` at high, `codex exec review`, read-only | `reviewer` agent, `claude-opus-5-5` at xhigh | Codex `gpt-6.1-sol` at high, `codex exec review` |
-| Review tiebreak | `gpt-6-astra` at xhigh, read-only | Fable and Opus `advisor` agents | `gpt-6-astra` at xhigh, read-only |
+| Main session in T3 | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
+| Workers | `gpt-6.3-astra` at high | `claude-opus-5-5` at high | same |
+| Complex work and 3D builds | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
+| Performance and code reduction (optional, T3) | `gemini-4-neon` at xhigh | same | same |
+| Chrome | `gpt-6.1-terra` at medium with the Chrome plugin | `worker` with Claude in Chrome | same |
+| Scouts | `claude-haiku-5-5` at xhigh | same | `gpt-6.1-terra` at high |
+| Designer | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
+| Fable design on request | `claude-fable-5-2` at xhigh | same | unavailable |
+| Product review and 3D art direction | `claude-opus-5-5` at xhigh | same | `gpt-6.3-astra` at xhigh |
+| Advisors (all xhigh) | `claude-fable-5-2`, `claude-opus-5-5`, optional `gemini-4-neon` | same | optional `gemini-4-neon` |
+| Authoritative reviewer | `claude-opus-5-5` at high | same | `gpt-6.3-astra` at high |
+| Review tiebreak | `claude-fable-5-2` at high | same | `gpt-6.3-astra` at xhigh |
 
-Set `Active setup: Codex + Claude` near the top of [instructions/CLAUDE.md](instructions/CLAUDE.md),
-or choose `Claude only` or `Codex only`. Codex only needs a Codex main session.
-The launch commands in the table are standalone routes; T3 uses delegated
-threads as described below. Authoritative Codex reviews still require the CLI.
-Codex + Claude needs both a Claude subscription and authenticated Codex CLI with
-access to the listed models. Model names and availability change; use models your plans offer.
+“Same” refers to the first setup. Choose the active setup near the top of
+[instructions/CLAUDE.md](instructions/CLAUDE.md). It governs which of Codex
+and Claude can run. Neon is an independent option when enabled in T3.
+Product and code reviews always use a fresh reviewer.
+The table recommends defaults for new work. Existing sessions keep their
+model and effort. The installer doesn't change your model selections.
+
+Outside T3, start Claude Code for the combined and Claude-only setups, or
+Codex CLI for Codex only. Install and authenticate the CLIs your setup uses.
+Confirm your plans support the models and efforts you select.
 
 ## How a task flows
 
-1. The orchestrator scopes the task and sends scouts for prep.
-2. Workers build independent parts in parallel. UI features start with a designer.
-3. The orchestrator verifies and integrates the results, including real UI flows.
-4. `review-fix-loop` uses a fresh reviewer each round. Fixes get affected checks
-   and another round until approved within the budget.
-5. Commit only approved changes. Push when authorized and ready; let CI run its
-   full suites, then merge only when checks are green.
-
-Outside T3, Claude children use Claude Code's Agent tool; Codex children use `codex exec`.
-Children do not start more children. Workers run in parallel when independent.
-The main session supervises and owns the result.
+1. Keep one owner for a feature, including the API, UI and tests. Get approval
+   for new designs before building.
+2. Delegate independent parts when parallel work saves time. Give optimization
+   work a baseline, target and checks for equivalent results.
+3. Verify the integrated change and walk real UI flows. Check delegated work
+   against its estimates before review.
+4. Run `review-fix-loop` with a fresh reviewer each round. Allow up to three
+   rounds, extending to five only for substantive findings on changes beyond
+   presentation alone.
+5. Commit approved changes when authorized. Let CI run the full suites and
+   merge only when checks are green and the user has authorized it.
 
 ## Files
 
@@ -51,20 +59,25 @@ The main session supervises and owns the result.
 - [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md): authoritative review routes and tracked waits.
 - [Chrome reference](skills/delegate-work/references/chrome.md): startup, profiles, redaction and tab ownership.
 - [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS.
-- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup.
+- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `finishAgentChrome`).
+- [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths and frame-relative placement for browser input.
+- [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key, one character per box for split code fields, and refuses control characters.
 - [chrome-output.mjs](skills/delegate-work/scripts/chrome-output.mjs): redact browser text and data at the output boundary. Best-effort tidying of what agents print, not a security boundary: unusual formats can slip through.
 - [test_open_agent_chrome.py](skills/delegate-work/tests/test_open_agent_chrome.py): isolated profile-launcher checks.
 - [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection and grouping checks.
 - [chrome-output.test.mjs](skills/delegate-work/tests/chrome-output.test.mjs): redaction and runtime-wrapper checks.
+- [human-input.test.mjs](skills/delegate-work/tests/human-input.test.mjs) and [type-fill.test.mjs](skills/delegate-work/tests/type-fill.test.mjs): input pacing, pointer path and key-by-key typing checks.
 - [skills/review-fix-loop/](skills/review-fix-loop/SKILL.md): bounded review loop, reviewer routes and tree fingerprints.
 - [bin/heavy](bin/heavy): optional gate for finite resource-intensive commands.
 - [background_job_guard.py](hooks/background_job_guard.py): Claude Bash detachment check.
 - [orchestration_mode.py](hooks/orchestration_mode.py): configured setup at session start.
 - [signin_handoff_check.py](hooks/signin_handoff_check.py): optional sign-in handoff nudge.
+- [chrome_tab_cleanup_check.py](hooks/chrome_tab_cleanup_check.py): optional Codex Stop hook that reminds a Chrome worker to close its own tabs at the end of a turn.
 - [codex-hooks.json](hooks/codex-hooks.json): Codex hook registration template.
 - [install_hooks.py](hooks/install_hooks.py): preserve and merge client hook settings.
-- Hook regressions: [background jobs](hooks/tests/test_background_job_guard.py), [setup selection](hooks/tests/test_orchestration_mode.py), [sign-in handoffs](hooks/tests/test_signin_handoff_check.py).
+- Hook regressions: [background jobs](hooks/tests/test_background_job_guard.py), [setup selection](hooks/tests/test_orchestration_mode.py), [sign-in handoffs](hooks/tests/test_signin_handoff_check.py), [Chrome tab cleanup](hooks/tests/test_chrome_tab_cleanup_check.py).
 - [install.sh](install.sh): symlink installer; [tests/](tests/test_install.py): isolated installer checks.
+- [test_model_table.py](tests/test_model_table.py): checks each `agents/*.md` default `model` and `effort` against the Roles table.
 - [LICENSE](LICENSE): MIT license for this repo.
 - [.gitignore](.gitignore): local generated files.
 
@@ -101,7 +114,9 @@ Flags may be combined:
 - `--codex`: also link skills into `~/.agents/skills/` and instructions into
   `~/.codex/AGENTS.md`. This does not install Claude's named agents into Codex.
 - `--with-hooks`: install and register the optional hooks.
-- `--t3`: include `--codex`, `--with-hooks` and T3's default Codex-home instructions/hooks.
+- `--t3` includes `--codex`, `--with-hooks`, T3’s default Codex-home instructions
+  and hooks, and Gemini instructions. Check any existing `~/.gemini/GEMINI.md`
+  before upgrading, even if you don’t use Neon.
 - `--with-heavy`: also link `bin/heavy` into `~/.local/bin/heavy`.
 
 Run installer checks with:
@@ -114,12 +129,11 @@ Tests use a fixture repo and a throwaway home directory, not your configuration.
 
 ## T3 Code
 
-T3 Code runs Claude Code and Codex sessions as threads. The main thread plans
-and integrates; `delegate_task` creates child threads with self-contained
-briefs. It chooses a provider instance, model and supported options from
-`orchestrator_capabilities`, keeping the three setups above. A role label does
-not load an agent definition, so briefs include that role's instructions.
-Children do their assignment themselves and do not launch more children.
+Keep the main thread's selected model. Follow the host's instructions for
+native children. Use `delegate_task` for cross-provider work and separate
+checkouts. Choose supported provider instances, models and options from
+`orchestrator_capabilities`. Include each role's instructions in its brief.
+Children do their assignment themselves.
 
 Install the required CLIs and authenticate them, then clone this repo to a
 stable location, choose `Active setup` in `instructions/CLAUDE.md` and review
@@ -130,8 +144,8 @@ existing global instructions before installing:
 ./install.sh --t3
 ```
 
-This links instructions to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and
-`~/.t3/codex-home/AGENTS.md`, skills to `~/.claude/skills/` and
+This links instructions to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+`~/.gemini/GEMINI.md` and `~/.t3/codex-home/AGENTS.md`, skills to `~/.claude/skills/` and
 `~/.agents/skills/`, role definitions to `~/.claude/agents/`, and hook scripts
 to `~/.claude/hooks/`. It merges registrations into `~/.claude/settings.json`,
 `~/.codex/hooks.json` and `~/.t3/codex-home/hooks.json`. If your T3 provider
@@ -164,14 +178,17 @@ The hooks are small checks, not a sandbox:
   It is a text heuristic, grants no permission and never fetches credentials.
   Missing tools, ambiguous accounts and human-only challenges still need you.
   It supports Claude and Codex hook payloads; client hook support must be enabled.
+- `chrome_tab_cleanup_check.py` is an optional Codex Stop hook: when a turn ran
+  Chrome code without a later `finishAgentChrome()` call, it gives one reminder
+  to close the worker's own tabs before ending. It is a text heuristic.
 
 Use `isolation: worktree` for a child's separate checkout; T3 prepares it from
 the parent's commit and excludes uncommitted edits. Keep shared work limited to
 explicit disjoint scopes. Async children wake the parent on completion; follow
 returned continuations rather than polling. Tracked CLI work uses the runtime's
-background wait (`t3_background_wait` when offered). Authoritative Codex review
-stays on the existing local CLI route, with fresh read-only reviewers and stable
-fingerprints; delegated advisory reviews cannot approve the review loop.
+background wait when offered. In T3 use the local Claude CLI for Opus review
+or Codex CLI in Codex only. Each round requires a fresh read-only process and
+matching tree fingerprints. Advisory reviews cannot approve the loop.
 
 Use available `pull_request_*` tools for PR operations and `ci_logs`/`ci_rerun`
 for checks. Link created, taken-over or pushed PRs with `link_pull_request`
@@ -191,8 +208,7 @@ host configuration outside this public checkout with its `--config` option.
 See the T3 reference's compute-pool rules before enabling it. New top-level
 threads require an explicit request; ordinary delegated work stays in children.
 Track task-owned processes and tabs, preserve other sessions and clean up
-finished resources. Finished-work and decision replies end with a short Next
-list, without a delegated-task inventory.
+finished resources. Separate scheduled follow-ups from decisions the user needs to make.
 
 Read the [T3 reference](skills/delegate-work/references/t3-code.md) for failure
 recovery and workspace rules, and [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md)
@@ -349,17 +365,19 @@ project, and remove integrations you do not use.
 
 Change `model` and `effort` in [agents/](agents/) for Claude children and the
 [Codex role defaults](skills/delegate-work/references/codex-workers.md) for Codex children
-to fit your plans. Update the role table and instruction defaults to match.
-The Opus second advisor uses the Agent tool's `model: opus` override.
-Model availability and supported effort settings can change; confirm them locally.
-Use narrow briefs and small research inputs to keep subscription usage predictable.
+to fit your plans. Update the role table and instruction defaults to match;
+`tests/test_model_table.py` fails when an agent file and the table disagree.
+The Claude `designer` agent handles product reviews in the combined setup
+and both design and product review in Claude only. Use a fresh instance
+for the independent review. The Claude `advisor` defaults to Fable. Override
+its model for an Opus opinion.
 
-See [Codex children](skills/delegate-work/references/codex-workers.md) for workers,
-scouts, designers and advisors, and [Codex review](skills/review-fix-loop/references/codex-reviewer.md)
-for authoritative reviews. Installing `--codex` makes skills discoverable;
-it does not give Codex Claude Code's Agent or SendMessage tools. Outside T3, in Codex only,
-every role is a `codex exec` child; no Claude children run. In T3 use the
-[T3 reference](skills/delegate-work/references/t3-code.md) for delegated roles.
+See [Codex children](skills/delegate-work/references/codex-workers.md) and
+[T3 delegation](skills/delegate-work/references/t3-code.md) for launches.
+Use [Opus review](skills/review-fix-loop/references/native-reviewer.md)
+with Claude available and [Astra review](skills/review-fix-loop/references/codex-reviewer.md)
+in Codex only. Installing `--codex` makes skills discoverable. It does not
+give Codex Claude Code's Agent tool.
 
 If installed, use `~/.local/bin/heavy <command> ...` for full suites, builds and
 whole-project type checks. Focused tests and development servers run directly.

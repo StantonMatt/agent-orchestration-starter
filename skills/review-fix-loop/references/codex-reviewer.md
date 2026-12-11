@@ -1,7 +1,7 @@
 # Codex reviewer
 
-Use this route in **Codex + Claude** and **Codex only**. Every round uses a fresh,
-never-resumed `codex exec review` process, `gpt-6.1-sol` at high, read-only.
+Use this route in **Codex only**. Every round uses a fresh,
+never-resumed `codex exec review` process, `gpt-6.3-astra` at high, read-only.
 An installed, authenticated Codex CLI is required. These flags were checked with
 version 0.171.0: `codex exec review --help`, `codex exec --help` and
 `codex review --help`. Recheck help for another version. Config keys are defined
@@ -44,8 +44,8 @@ instruction points to the context file. Do not add a positional prompt alongside
 the selected model; `developer_instructions` applies only to this invocation.
 
 ```bash
-GIT_OPTIONAL_LOCKS=0 codex exec review --uncommitted --model gpt-6.1-sol \
-  -c 'review_model="gpt-6.1-sol"' -c 'model_reasoning_effort="high"' \
+GIT_OPTIONAL_LOCKS=0 codex exec review --uncommitted --model gpt-6.3-astra \
+  -c 'review_model="gpt-6.3-astra"' -c 'model_reasoning_effort="high"' \
   -c 'sandbox_mode="read-only"' \
   -c 'developer_instructions="Review only. First read /absolute/path/to/scratch/round-context.md and all referenced artifacts. Follow its policy and round scope. Do not edit, stage, generate, commit, push, delete or start agents or reviewers. Your final message must start with VERDICT: APPROVE or VERDICT: CHANGES, followed by one line per finding in the policy format."' \
   --ephemeral --json --output-last-message /absolute/path/to/scratch/report.md \
@@ -72,10 +72,5 @@ and snapshot rules and the [main skill](../SKILL.md)'s budget and outcomes.
 Exit zero alone cannot approve. Missing output, incomplete coverage, a killed
 process, execution failure or changed/unreadable fingerprints invalidate the pass.
 
-For a Claude orchestrator in **Codex + Claude**, a launch, sign-in, plan or quota failure switches the
-session to **Claude only**. Quote the error and rerun the same round with a fresh
-native `reviewer`, the same scope/context and fresh fingerprints. A transient
-HTTP 429 / "Rate limit exceeded" or capacity/overload error requires waiting a few
-minutes and retrying once first; switch only if that also fails. A Codex orchestrator
-reports the blocker instead. Findings, stale trees and other execution errors
-retain normal failure handling. Never switch reviewers to evade findings.
+Report an unavailable Codex route as blocked. Never switch reviewers to
+evade findings or duplicate a process whose status is uncertain.
