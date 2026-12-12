@@ -28,6 +28,7 @@ and Claude can run. Neon is an independent option when enabled in T3.
 Product and code reviews always use a fresh reviewer.
 The table recommends defaults for new work. Existing sessions keep their
 model and effort. The installer doesn't change your model selections.
+Codex's Persistent reasoning is opt-in for a single task. Children never inherit it.
 
 Outside T3, start Claude Code for the combined and Claude-only setups, or
 Codex CLI for Codex only. Install and authenticate the CLIs your setup uses.
@@ -192,10 +193,11 @@ matching tree fingerprints. Advisory reviews cannot approve the loop.
 
 Use available `pull_request_*` tools for PR operations and `ci_logs`/`ci_rerun`
 for checks. Link created, taken-over or pushed PRs with `link_pull_request`
-(`pull_request_create` links automatically). The orchestrator uses
-`watch_pull_request` while authorized work waits on checks or reviews, then
-`unwatch_pull_request` before final handback. Children report status without
-watching. Watching never authorizes merging.
+(`pull_request_create` links automatically). Only the orchestrator watches PRs.
+An ordinary watch covers pending checks or reviews. If you ask the agent to follow
+a PR through merge or closure, it keeps watching across updates and requests for decisions.
+It stops watching when its responsibility ends. Watching never authorizes
+merging. The conversation stays open unless you ask the agent to settle it.
 
 For requested browser work, collaborative `preview_*` tools handle local apps
 and public pages; they do not inherit your Chrome logins. Real Chrome and

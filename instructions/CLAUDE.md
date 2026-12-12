@@ -5,6 +5,12 @@ Active setup: Codex + Claude
 The user selects one of three setups here. Use the starter README's Roles table for
 model IDs and effort. The README is one directory
 above the resolved instructions directory. Keep the current session's model and effort.
+Agent file headers set defaults for Claude Code's native agents. For other
+providers, use the role's instructions with the model from the active setup.
+
+Use Codex Persistent only when the user explicitly selects or requests it for
+this task. “Keep going” and “work overnight” don't count. Never make it the
+default or let a child inherit it. Assign each child its own effort.
 
 - **Codex + Claude** defaults to `gpt-6.3-astra` at xhigh for new T3 threads.
   Either provider can orchestrate in T3. Outside T3 start Claude Code.
@@ -49,18 +55,24 @@ models and settings from `orchestrator_capabilities`. Use T3 worktree isolation
 for separate checkouts. Keep authoritative reviews on the CLI routes in
 `review-fix-loop`.
 
-Use completion notifications and returned continuations for delegated/background
-work. Link PRs on creation, takeover or push; watch pending checks/reviews with
-`watch_pull_request`, and unwatch before final handback. Use collaborative previews for requested browser work and the Chrome
+Use completion notifications and returned continuations for delegated and
+background work. Link PRs on creation, takeover or push. Use `watch_pull_request`
+for pending checks or reviews. If asked to monitor through merge or closure,
+keep watching across interim updates and requests for decisions. When your
+responsibility ends, call `unwatch_pull_request` and leave the thread open.
+Use `t3_thread_organize` to settle a thread only on request.
+Use collaborative previews for requested browser work and the Chrome
 worker for real Chrome. Track and clean up only task-owned resources. New
 top-level threads require an explicit user request; ordinary delegation remains
 child work. Read named threads before reporting on them and use their returned
-links. Use `t3_thread_organize` when asked to settle a thread.
+links.
 
 ## Orchestration
 
 These rules are for the main session. Assigned subagents do their brief themselves;
 they do not become orchestrators or start another review loop.
+After compaction or a handoff, reread these instructions if any rules are missing
+from context.
 
 Keep one owner for each feature through research, design, implementation,
 debugging and verification. Astra can do this directly, including migrations,
@@ -68,6 +80,9 @@ permissions and writes. Retain all approvals, tests and independent reviews.
 A Claude lead in the combined setup assigns substantial builds to Astra.
 Use high for delegated implementation and xhigh for architecture, difficult
 debugging, migrations, exact ports, design and 3D builds.
+For exceptionally complex work delegated to Astra in T3, consider `max` for
+deeper reasoning or `ultra` for parallel investigation if the live catalog
+offers the effort.
 
 - Split independent tasks when parallel work saves time at equal quality.
   Start them together. Keep dependent steps and shared decisions together.
@@ -87,8 +102,15 @@ Read `delegate-work` for briefing, supervision, design and verification. Outside
 T3 use Claude Code's Agent tool for Claude children and `codex exec` for
 Codex children. Keep the review loop with the implementation owner.
 
-End finished work with “Next” for follow-ups already arranged and “Needs you”
-for decisions or actions only the user can take. Omit empty sections.
+When finishing work, leaving work running or requesting input, end the
+orchestrator's reply with whichever short lists apply. Skip empty sections
+and quick exchanges.
+
+- **Next** lists up to three actions already arranged to happen without the
+  user. Check earlier turns for pending workers, PR watches and scheduled
+  checks. Start each item with “I'll …”.
+- **Needs you** lists decisions, approvals and actions that still depend on
+  the user. Carry them forward until resolved. Keep them out of **Next**.
 
 ## Second opinions
 
