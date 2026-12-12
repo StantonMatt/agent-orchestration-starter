@@ -198,8 +198,20 @@ ports and browser tab IDs as resources start; cancellation may prevent a final
 report. Stop temporary task resources and report anything persistent. Never
 stop another task's resources. Read the whole final report and inspect the
 actual diff, including untracked files, then independently verify key results.
-Release device sessions opened by the task with `device_close` before reporting;
-ending or cancelling a child does not prove those sessions were released.
+
+## Development devices
+
+For screenshots and cleanup, pass the `device.hostId` and `device.id` from
+`device_open` as `hostId` and `deviceId`. Before reporting, use `device_close`
+to release sessions you opened, even if the test failed. Leave other sessions
+alone. Ending or cancelling a child doesn't guarantee it released its session.
+
+- On Linux, if `device_open` reports “Agent tools failed to start” and names
+  a state directory, inspect it with `namei -l <path>`. AgentDevice can reject
+  a group- or world-writable parent before it writes a log.
+- For Android Maestro tests, open a fresh session and use the returned
+  `agent-device` command with `open <app> --no-snapshot`. Avoid UI snapshots
+  until Maestro finishes so it can use Android's `UiAutomationService`.
 
 ## Designer, advisors and 3D
 
@@ -259,10 +271,17 @@ Read-only PR inspection does not need linking.
 
 The orchestrator calls `watch_pull_request` when monitoring was requested or
 authorized work still waits on checks/reviews, after needed updates and pushes.
-Follow its continuation and end the turn; no polling, `gh --watch`, monitoring
-workers or scheduled wakeups. Children return status to the parent and never
-watch PRs. Before final handback or a user decision, call `unwatch_pull_request`
-for watched PRs. Watching does not authorize merging.
+Keep one watcher per PR. Use `until: "checks"` for ordinary CI and unwatch
+before handing the PR back. If the user asks for follow-up through merge or
+closure, use `until: "merged"`. Keep that watch active across interim reports
+and requests for decisions. Call `unwatch_pull_request` when the PR merges or
+closes or the user cancels the watch. When taking over, call
+`unwatch_pull_request` with the previous watcher's `threadId`.
+
+Follow the watch tool's continuation and end the turn. Never poll, use
+`gh --watch`, or start workers or scheduled wakeups to monitor a PR.
+Children report status to the parent and never watch PRs. Watching does
+not authorize merging.
 After PR work, a child's final line is:
 `PR <full URL>, head <SHA>, checks and reviews <state>.`
 
