@@ -165,9 +165,34 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
                 'The email helper refused. Open the email verification link to sign in.',
                 'The browser refused the checkbox. Complete the CAPTCHA to sign in.',
                 'The tools failed. Click Verify you are human in Cloudflare.',
-                'The email helper requires approval. Sign in yourself in Chrome.'):
+                'The email helper requires approval. Sign in yourself in Chrome.',
+                # Real replies after the agent browser failed a human check, trimmed.
+                "I couldn't sign in, so nothing has been bought. The site's «Verify you are human» check "
+                "blocked the agent browser.\n\nThe quickest way through is for you to sign in once.\n\n"
+                "**Needs you**\n- Open the browser panel and sign in on the tab that's already there.",
+                "So we need one sign-in. The agent browser can't pass the site's human check.\n\n"
+                "**Needs you**\n- Sign in on the tab in this thread's browser panel and tell me when you're in."):
             with self.subTest(message=message):
                 self.assertFalse(check.is_handoff(message))
+
+    def test_bold_labels_are_not_instructions(self):
+        self.assertFalse(check.is_handoff(
+            "**Why the sign-in did nothing**\n"
+            "- **Bot detection:** the bank's login widget likely detects the automated browser.\n"
+            "- **Open session:** my own sign-in in the browser panel was still open during both runs.\n\n"
+            "**Needs you**\n- Install the bank's business app and sign in to create its digital key."))
+        self.assertFalse(check.is_handoff(
+            "- **Open issue:** 80 login emails a day may exceed the provider's daily limit. Confirm the plan."))
+        for message in ('- **Sign in to the provider:** then approve the new device.',
+                        "- **Open issue:** you'll need to sign in to your account to approve it.",
+                        'Open https://example.org/login and approve the new device.',
+                        'The Chrome worker failed to download the report.\n\n'
+                        'Sign in to the dashboard and download it yourself.',
+                        '- **Open it:** sign in to your account.',
+                        '**In your dashboard:**\n- Disable device expiry for the laptop.',
+                        '- **In the admin console:** turn off device expiry for the laptop.'):
+            with self.subTest(message=message):
+                self.assertTrue(check.is_handoff(message))
 
     def test_phone_and_physical_steps_pass(self):
         for message in (
@@ -216,7 +241,11 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
             'Change the status popover detail to Ready.'))
 
     def test_named_human_checks_still_block(self):
-        for message in ('Verify you are human to sign in.', 'Check the box on the login page to continue.'):
+        for message in ('Verify you are human to sign in.', 'Check the box on the login page to continue.',
+                        # Describing the challenge is not a tool failure.
+                        "Login failed; you'll need to complete the CAPTCHA.",
+                        "The sign-in is blocked by a Cloudflare captcha, so you'll need to tick the checkbox.",
+                        'Turnstile blocked the page. Click Verify you are human to sign in.'):
             with self.subTest(message=message):
                 self.assertTrue(check.is_handoff(message))
 

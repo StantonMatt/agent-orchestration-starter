@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgentChromeStarter, createDialogClicker, createAgentChromeFinisher, createAgentTabOpener, openAgentTab, registerAgentChrome } from '../scripts/agent-chrome.mjs';
+import { createAgentChromeStarter, createDialogClicker, createAgentChromeFinisher, createAgentTabOpener, createHumanChecker, openAgentTab, registerAgentChrome } from '../scripts/agent-chrome.mjs';
 
 const agentProfile = { id: 'agents', type: 'extension', family: 'chrome', profileName: 'Agent Use' };
 const otherProfiles = [
@@ -51,7 +51,7 @@ function fixture({ lists = [[...otherProfiles, agentProfile]], grouped = false, 
     wait: async ms => { clock += ms; },
     pollTimeoutMs: 500,
   });
-  return { start, events, output, browser, tab, agent, created };
+  return { start, events, output, browser, tab, agent, created, management };
 }
 
 test('selects exactly the Chrome extension/profile and names session before opening', async () => {
@@ -96,8 +96,32 @@ test('spawning unavailable reports manual opener and never touches another profi
 
 test('connection wait has a deadline and never substitutes a user profile', async () => {
   const f = fixture({ lists: [otherProfiles] });
-  await assert.rejects(f.start({ sessionName: 'Test' }), /did not connect in time.*startAgentChrome again once.*delegate-work\/scripts\/open_agent_chrome/);
+  await assert.rejects(f.start({ sessionName: 'Test' }), /did not connect in time.*startAgentChrome again once/);
   assert.deepEqual(f.events, [['open', 'Agent Use']]);
+});
+
+test('no Chrome extension discovered after opening is a connection failure, even with other backends', async () => {
+  for (const rows of [[], otherProfiles.slice(1)]) {
+    const f = fixture({ lists: [rows] });
+    await assert.rejects(f.start({ sessionName: 'Discovery' }), /No Chrome extension.*[Dd]o not reopen/);
+    assert.deepEqual(f.events, [['open', 'Agent Use']]);
+  }
+});
+
+const starter = { id: 1, windowId: 10, url: 'chrome://newtab/', groupId: -1, pinned: false, incognito: false };
+
+test('only the new Agent Use tab joins the shared window, including on extra opens', async () => {
+  for (const profile of ['Agent Use', 'Personal']) {
+    const f = fixture();
+    const fresh = { ...(await f.management.tabs.query())[0], windowId: 20 };
+    f.management.tabs.query = async () => [starter, fresh];
+    f.management.tabs.move = async (id, target) => f.events.push(['move', id, target]);
+    f.management.tabs.get = async id => ({ ...fresh, id, windowId: 10 });
+    await f.start({ sessionName: 'task', profile });
+    await openAgentTab(undefined, { browser: f.browser });
+    const move = ['move', 42, { windowId: 10, index: -1 }];
+    assert.deepEqual(f.events.filter(([event]) => event === 'move'), profile === 'Agent Use' ? [move, move] : []);
+  }
 });
 
 test('grouping refusal is tolerated and log output is redacted', async () => {
@@ -226,7 +250,7 @@ test('rejects invalid dialog options before starting the action', async () => {
     await assert.rejects(click({}, () => assert.fail('must not click'), options));
 });
 
-function finishFixture({ closeFails = false, closeHangs = false } = {}) {
+function finishFixture({ closeFails = false, closeHangs = false, emit, shared } = {}) {
   const events = [], output = [], created = new Set(['new', 'keep']);
   const rows = ['new', 'keep', 'claimed'].map((id, i) => ({ id, providerTabId: JSON.stringify(['instance', 40 + i]), title: id, url: 'about:blank' }));
   const tabs = Object.fromEntries(rows.map(info => [info.id, {
@@ -254,7 +278,7 @@ function finishFixture({ closeFails = false, closeHangs = false } = {}) {
     } },
     user: { openTabs: () => assert.fail('must not inspect tabs outside the session') },
   };
-  const finish = createAgentChromeFinisher({ getSessions: () => [{ browser, created, say: value => output.push(typeof value === 'string' ? value : { ...value }) }], timeoutMs: 10 });
+  const finish = createAgentChromeFinisher({ getSessions: () => [{ browser, created, shared, say: value => output.push(typeof value === 'string' ? value : { ...value }) }], timeoutMs: 10, emit });
   return { finish, events, output, browser, tabs, created, rows };
 }
 
@@ -289,6 +313,62 @@ test('finish counts listing and handoff errors without closing the kept tab', as
   assert.deepEqual(await f.finish({ keep: ['keep'] }), { closed: 1, kept: 0, failed: 1 });
   f.browser.tabs.list = async () => { throw new Error('unavailable'); };
   assert.deepEqual(await f.finish(), { closed: 0, kept: 0, failed: 1 });
+});
+
+test('only release an extra Agent Use window when a shared starter tab will survive', async () => {
+  for (const [shared, anchor, close] of [[true, starter, true], [false, starter, false],
+    [true, { ...starter, groupId: 7 }, false], [true, { ...starter, pendingUrl: 'https://example.org' }, false]]) {
+    const f = finishFixture({ shared });
+    const api = await f.browser.capabilities.get('management');
+    const query = api.tabs.query;
+    f.rows[0].windowId = 20;
+    api.tabs.query = async () => [...await query(), anchor];
+    f.browser.capabilities.get = async () => api;
+    await f.finish({ keep: ['keep'] });
+    assert.deepEqual(f.events, [close ? ['close', 'new'] : ['goto', 'new', 'about:blank'], ['keep', 'keep']]);
+  }
+});
+
+// A page whose only frame is a reCAPTCHA checkbox; `tokens` lists the checks that passed.
+const recaptchaPage = (tokens = []) => ({ tokens, viewport: { width: 1000, height: 700 },
+  frames: [{ src: 'https://www.google.com/recaptcha/api2/anchor?k=x', title: 'reCAPTCHA', box: { x: 40, y: 100, width: 304, height: 78 }, shown: true }] });
+
+test('finish keeps a tab left on an unsolved human check and shows every kept tab, until the check passes or close names it', async () => {
+  const shots = [];
+  const f = finishFixture({ emit: image => shots.push(image) });
+  f.tabs.new.playwright = { evaluate: async () => recaptchaPage() };
+  for (const tab of Object.values(f.tabs)) tab.screenshot = async () => `png:${tab.id}`;
+  assert.deepEqual(await f.finish({ keep: [f.tabs.keep] }), { closed: 0, kept: 2, failed: 0, humanCheck: 1 });
+  assert.deepEqual(f.events, [['keep', 'new'], ['keep', 'keep']]);
+  assert.match(f.output[0], /^Tab new .*unsolved recaptcha human check.*handoff/);
+  assert.deepEqual(shots, ['png:new', 'png:keep']);
+  assert.deepEqual(await f.finish({ close: [f.tabs.new] }), { closed: 2, kept: 0, failed: 0 });
+  // A handoff tab reconnected after a kernel reset isn't one of this session's own tabs.
+  const reconnected = finishFixture();
+  reconnected.created.clear();
+  assert.deepEqual(await reconnected.finish({ close: [reconnected.tabs.new] }), { closed: 1, kept: 0, failed: 0 });
+  const passed = finishFixture();
+  passed.tabs.new.playwright = { evaluate: async () => recaptchaPage(['g-recaptcha-response']) };
+  assert.deepEqual(await passed.finish(), { closed: 2, kept: 0, failed: 0 });
+});
+
+test('passHumanCheck says when a page has no check, and clicks a checkbox that never passes only once', async () => {
+  const clicks = [];
+  const tab = page => ({ getJsDialog: async () => undefined,
+    playwright: { evaluate: async (fn, arg) => (Array.isArray(arg) && arg.length === 2 ? true : page) },
+    cua: { move: async () => {}, click: async point => clicks.push(point) } });
+  const check = createHumanChecker({ say: () => {}, emit: () => {}, sleep: async () => {}, random: () => 0.5 });
+  assert.deepEqual(await check(tab({ frames: [], tokens: [], viewport: { width: 1000, height: 700 } })), { status: 'none' });
+  const stuck = await check(tab(recaptchaPage()), { timeoutMs: 2000 });
+  assert.equal(stuck.status, 'failed');
+  assert.match(stuck.message, /don't click it again.*finishAgentChrome\(\{ keep: \[tab\] \}\)/);
+  assert.deepEqual(clicks, [{ x: 65, y: 139 }], 'one click on the box at the left of the widget');
+  // Without a mouse API, a Turnstile widget (in a closed shadow root) can't be clicked: hand it off.
+  const turnstile = { frames: [{ src: 'https://challenges.cloudflare.com/', title: 'Cloudflare Turnstile', box: { x: 40, y: 100, width: 300, height: 65 }, shown: true }],
+    tokens: [], viewport: { width: 1000, height: 700 } };
+  const noPointer = await check({ ...tab(turnstile), cua: undefined });
+  assert.equal(noPointer.status, 'failed');
+  assert.match(noPointer.message, /can't click inside a Turnstile/);
 });
 
 test('explicit opener records ownership without assigning to the plugin proxy', async () => {

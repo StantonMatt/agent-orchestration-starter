@@ -61,9 +61,16 @@ EXCEPTION = re.compile(
     # The user's own local, demo or preview apps are for them to try.
     r'localhost|127\.0\.0\.1|\bdemo\b|\bpreview\b|:\d{4,5}\b|'
     r'(?:extra|additional|unapproved) (?:account )?change)\b', re.I)
-MISSING_LOGIN = re.compile(
+EXPLAINED_FAILURE = re.compile(
     r'\b(?:no (?:single |matching |saved )*login|'
     r'(?:multiple|two|several) (?:saved )?logins (?:match|matched)|'
+    # The agent's own browser failing a human check is a tool failure;
+    # a sentence that only describes the challenge is not.
+    r'(?:agent browser|the browser|worker)\s+(?:failed|was rejected by|'
+    r'(?:can[’\x27]t|cannot|couldn[’\x27]t|could not|didn[’\x27]t|did not) pass)\b[^.!?\n]{0,30}'
+    r'\b(?:human check|captcha|turnstile|verify you are human)|'
+    r'(?:human[ _]check|turnstile|captcha|verify you are human)\b[^.!?\n]{0,30}\b(?:blocked|rejected) '
+    r'(?:the |our |this )?(?:agent )?(?:browser|worker)|'
     r'(?:vault|helper|tools?)\b[^.!?\n]{0,100}\b(?:no login|no matching login|refused|failed|requires approval))', re.I)
 CONSOLE_HEADING = re.compile(
     r'(?:\b(?:in|on|from) (?:the |your )?[^\n.!?]{0,50})?'
@@ -85,8 +92,8 @@ def is_handoff(message):
     # regression fixture. Inline code stays: it can name a real console button.
     message = re.sub(r'(?ms)^\s*(`{3,}|~{3,}).*?^\s*\1[^\n]*', '', message)
     message = re.sub(r'"[^"\n]*"|“[^”\n]*”', '', message)
-    # A vault mismatch can be explained several paragraphs before the ask.
-    if MISSING_LOGIN.search(message):
+    # A missing login or failed human check can be explained paragraphs before the ask.
+    if EXPLAINED_FAILURE.search(message):
         return False
     previous = ''
     worker_list = False
@@ -125,6 +132,8 @@ def is_handoff(message):
                     continue
                 if re.match(r'open (?:an?|the|your) account\b|download site:', sentence, re.I):
                     continue
+                # "Open session:" and "Open issue:" are labels, not instructions; check what follows.
+                sentence = re.sub(r'^open (?!(?:it|this|that|them):)\w+:(?=\s|$)\s*', '', sentence, flags=re.I)
                 if (HANDOFF.search(sentence) and not EXCEPTION.search(context)
                         and (WEBSITE.search(sentence) or LINK_APPROVAL.search(context)
                              or CONSOLE_HEADING.search(heading))):

@@ -140,6 +140,68 @@ export function readTopFrame() {
   return { href: location.href, viewport: { width: window.innerWidth, height: window.innerHeight }, frames };
 }
 
+// Human-check widgets by frame address: the checkbox frames of reCAPTCHA,
+// hCaptcha and Cloudflare Turnstile, and the `-challenge` frames that hold an
+// image, audio or puzzle test only a person may solve. An invisible reCAPTCHA
+// has no checkbox, so it is not one.
+export function checkFrameKind(address) {
+  let url;
+  try { url = new URL(address); } catch { return null; }
+  const google = /^(www\.)?(google\.com|recaptcha\.net)$/.test(url.hostname) && url.pathname.includes('/recaptcha/');
+  if (google && url.pathname.endsWith('/anchor')) return url.searchParams.get('size') === 'invisible' ? null : 'recaptcha';
+  if (google && url.pathname.endsWith('/bframe')) return 'recaptcha-challenge';
+  if (/(^|\.)hcaptcha\.com$/.test(url.hostname)) {
+    const frame = new URLSearchParams(url.hash.slice(1)).get('frame');
+    return frame === 'checkbox' ? 'hcaptcha' : frame === 'challenge' ? 'hcaptcha-challenge' : null;
+  }
+  return url.hostname === 'challenges.cloudflare.com' ? 'turnstile' : null;
+}
+// The field each widget fills with its token once it passes.
+export const CHECK_TOKEN = { recaptcha: 'g-recaptcha-response', hcaptcha: 'h-captcha-response', turnstile: 'cf-turnstile-response' };
+
+// Runs in the top frame (tab.playwright.evaluate, so self-contained): every
+// iframe's address, title and box, whether it is shown, and which checks'
+// tokens arrived. Turnstile's iframe sits in a closed shadow root, so its
+// token input's container stands in for it.
+export function readPageFrames(tokenNames) {
+  const shown = element => {
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    }
+    const box = element.getBoundingClientRect();
+    return box.width > 1 && box.height > 1;
+  };
+  const boxOf = element => {
+    const box = element.getBoundingClientRect();
+    return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+  };
+  const frames = Array.from(document.querySelectorAll('iframe, frame'), element => {
+    let src = '';
+    try { src = new URL(element.getAttribute('src') || 'about:blank', location.href).href; } catch { /* unparsable */ }
+    return { src, title: element.getAttribute('title') || element.getAttribute('name') || '', box: boxOf(element), shown: shown(element) };
+  });
+  for (const input of document.getElementsByName('cf-turnstile-response')) {
+    const host = input.parentElement;
+    if (!host) continue;
+    // The widget's own box (the shadow host beside the input), not a wide container.
+    const widget = Array.from(host.children).find(child => child !== input && child.getBoundingClientRect().width > 1) ?? host;
+    frames.push({ src: 'https://challenges.cloudflare.com/', title: 'Cloudflare Turnstile', box: boxOf(widget), shown: shown(widget) });
+  }
+  const tokens = tokenNames.filter(name => Array.from(document.getElementsByName(name))
+    .some(element => typeof element.value === 'string' && element.value.length > 0));
+  return { frames, tokens, viewport: { width: innerWidth, height: innerHeight } };
+}
+
+// Runs in the top frame: does a click at [x, y] land on a human-check widget
+// (its iframe, or Turnstile's container), not on something covering it?
+export function hitsCheck([x, y]) {
+  const hit = document.elementFromPoint(x, y);
+  if (!hit) return false;
+  if (hit.tagName === 'IFRAME') return /\/recaptcha\/|hcaptcha\.com|challenges\.cloudflare\.com/.test(hit.getAttribute('src') || '');
+  return Array.from(document.getElementsByName('cf-turnstile-response')).some(input => input.parentElement?.contains(hit));
+}
+
 // Place an element's frame-relative box (readViewportBox) in the tab's
 // viewport (readTopFrame), or null when that can't be shown. The frame is the
 // top frame when its URL and viewport size match the top's. Otherwise it is
@@ -179,8 +241,13 @@ export function createPluginMouse({ sleep = ms => delay(ms), random = Math.rando
       const box = await boxOf(tab, target);
       if (!box || !(box.width > 0 && box.height > 0)) return null;
       const spot = pointInBox(box, random);
-      const to = { x: Math.round(spot.x), y: Math.round(spot.y) };
-      const { width, height } = box.viewport ?? {};
+      return await moveToPoint(tab, { x: Math.round(spot.x), y: Math.round(spot.y) }, box.viewport);
+    } catch { return null; }
+  }
+  // Along a curve to a viewport point; null when it is outside the viewport.
+  async function moveToPoint(tab, to, { width, height } = {}) {
+    try {
+      if (typeof tab?.cua?.move !== 'function') return null;
       if (!(to.x >= 0 && to.y >= 0 && to.x < width && to.y < height)) return null;
       const start = last.get(keyOf(tab)) ?? startNear(to, random);
       const from = { x: Math.min(start.x, width - 1), y: Math.min(start.y, height - 1) };
@@ -195,5 +262,5 @@ export function createPluginMouse({ sleep = ms => delay(ms), random = Math.rando
       return to;
     } catch { return null; }
   }
-  return { moveTo };
+  return { moveTo, moveToPoint };
 }

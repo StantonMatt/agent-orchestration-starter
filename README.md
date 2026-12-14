@@ -59,13 +59,13 @@ Confirm your plans support the models and efforts you select.
 - [test_compute_pool.py](skills/delegate-work/tests/test_compute_pool.py): telemetry, limits and SSH fixtures without remote access.
 - [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md): authoritative review routes and tracked waits.
 - [Chrome reference](skills/delegate-work/references/chrome.md): startup, profiles, redaction and tab ownership.
-- [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS.
-- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `finishAgentChrome`).
-- [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths and frame-relative placement for browser input.
+- [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS, once, and only inside the desktop session.
+- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click, page-look, checkbox-CAPTCHA and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `lookAtPage`, `passHumanCheck`, `finishAgentChrome`).
+- [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths, frame-relative placement and CAPTCHA frame detection for browser input.
 - [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key, one character per box for split code fields, and refuses control characters.
 - [chrome-output.mjs](skills/delegate-work/scripts/chrome-output.mjs): redact browser text and data at the output boundary. Best-effort tidying of what agents print, not a security boundary: unusual formats can slip through.
 - [test_open_agent_chrome.py](skills/delegate-work/tests/test_open_agent_chrome.py): isolated profile-launcher checks.
-- [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection and grouping checks.
+- [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection, grouping, cleanup and human-check checks.
 - [chrome-output.test.mjs](skills/delegate-work/tests/chrome-output.test.mjs): redaction and runtime-wrapper checks.
 - [human-input.test.mjs](skills/delegate-work/tests/human-input.test.mjs) and [type-fill.test.mjs](skills/delegate-work/tests/type-fill.test.mjs): input pacing, pointer path and key-by-key typing checks.
 - [skills/review-fix-loop/](skills/review-fix-loop/SKILL.md): bounded review loop, reviewer routes and tree fingerprints.
@@ -343,8 +343,9 @@ Otherwise it asks you to sign in. Passwords and codes go straight into forms,
 never chat, reports, briefs, files, commits or memory. Ambiguous accounts and
 tool refusals or failures stop the sign-in.
 
-Agents complete simple human checks, such as a checkbox or press-and-hold, and
-never use CAPTCHA-solving services. Image, audio or puzzle challenges need you.
+Agents complete simple human checks on any page, such as a checkbox or
+press-and-hold, and never use CAPTCHA-solving services. Image, audio or puzzle
+challenges need you: they leave that tab open for you.
 For two-factor prompts, they check alternative methods and use only one you
 have authorized and equipped them to complete. For provider sign-ins, they use
 only the provider and account named by your saved login; they continue through
