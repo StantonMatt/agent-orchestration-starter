@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPacer, createPluginMouse, curvePath, pointInBox, startNear, placeBox, readLoadState, readViewportBox,
+import { checkFrameKind, createPacer, createPluginMouse, curvePath, pointInBox, startNear, placeBox, readLoadState, readViewportBox,
   readTopFrame, BETWEEN_FILLS_MS, LOAD_WAIT_MS } from '../scripts/human-input.mjs';
 import { createPersonClicker } from '../scripts/agent-chrome.mjs';
 
@@ -186,13 +186,15 @@ test('no move for AX targets, off-screen elements, unreadable elements or a tab 
 
 test('clickLikeAPerson moves, rests briefly, then clicks; AX indices click without a move', async () => {
   const fx = pluginFixture();
-  const sleeps = [];
+  const sleeps = [], axClicks = [];
+  // The page changes with each click, so no unchanged-page screenshot.
+  const top = await fx.tab.playwright.evaluate();
+  fx.tab.playwright.evaluate = async fn => fn?.name === 'readPageState' ? `${fx.moves.length}|${axClicks.length}` : top;
   const click = createPersonClicker({ mouse: fx.mouse, sleep: async ms => { sleeps.push(ms); }, random: fixed(0.5) });
   assert.deepEqual(await click(fx.tab, fx.locator), { moved: true });
   assert.equal(fx.moves.at(-1), 'click');
   assert.ok(fx.moves.length >= 6, 'moves come before the click');
-  assert.deepEqual(sleeps, [120]);
-  const axClicks = [];
+  assert.deepEqual(sleeps, [120, 250]);
   const axTab = { ax: { click: async index => axClicks.push(index) } };
   assert.deepEqual(await click(axTab, 7), { moved: false });
   assert.deepEqual(await click(axTab, { ax: 8 }), { moved: false });
@@ -202,6 +204,41 @@ test('clickLikeAPerson moves, rests briefly, then clicks; AX indices click witho
   const blind = { evaluate: async () => { throw new Error('no'); }, click: async () => axClicks.push('blind') };
   assert.deepEqual(await click(fx.tab, blind), { moved: false });
   assert.equal(axClicks.at(-1), 'blind');
+});
+
+test('a click that leaves the page unchanged shows a screenshot; one that navigates does not', async () => {
+  const said = [], shots = [];
+  let state = 'same', reads = 0;
+  const tab = { getJsDialog: async () => undefined, screenshot: async () => 'png',
+    playwright: { evaluate: async () => { reads++; if (state === 'gone') throw new Error('navigating'); return state; } } };
+  const target = { click: async () => {} };
+  const click = createPersonClicker({ mouse: { moveTo: async () => null }, sleep: async () => {}, say: value => said.push(value), emit: image => shots.push(image) });
+  assert.deepEqual(await click(tab, target), { moved: false, changed: false });
+  assert.match(said[0], /looks the same/);
+  assert.deepEqual(shots, ['png']);
+  assert.equal(reads, 7, 'one read before, six while waiting');
+  assert.equal((await click(tab, target, { image: false })).changed, false);
+  assert.equal(shots.length, 1, 'image: false keeps a secret on screen out of the model');
+  // A click inside a cross-origin iframe changes only that frame, read through the target.
+  let menu = 'closed';
+  assert.deepEqual(await click(tab, { evaluate: async () => menu, click: async () => { menu = 'open'; } }), { moved: false });
+  target.click = async () => { state = 'gone'; };
+  assert.deepEqual(await click(tab, target), { moved: false });
+  assert.equal(shots.length, 1);
+});
+
+test('human-check frames are recognised by address; challenges and invisible badges are not checkboxes', () => {
+  for (const [url, kind] of [
+    ['https://www.google.com/recaptcha/api2/anchor?ar=1&k=abc&size=normal', 'recaptcha'],
+    ['https://www.google.com/recaptcha/enterprise/anchor?k=abc', 'recaptcha'],
+    ['https://www.recaptcha.net/recaptcha/api2/anchor?k=abc&size=invisible', null],
+    ['https://www.google.com/recaptcha/enterprise/bframe?k=abc', 'recaptcha-challenge'],
+    ['https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox&id=1', 'hcaptcha'],
+    ['https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge&id=1', 'hcaptcha-challenge'],
+    ['https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox-invisible', null],
+    ['https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/x', 'turnstile'],
+    ['https://www.google.com/maps/embed', null], ['https://challenges.cloudflare.com.evil.example/x', null], ['not a url', null],
+  ]) assert.equal(checkFrameKind(url), kind, url);
 });
 
 // --- page functions, with plain stand-ins for the DOM ---

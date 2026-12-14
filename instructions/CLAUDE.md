@@ -70,7 +70,12 @@ links.
 ## Orchestration
 
 These rules are for the main session. Assigned subagents do their brief themselves;
-they do not become orchestrators or start another review loop.
+they do not become orchestrators or start another review loop. A child never
+asks the user anything directly, even where a rule says to ask the user, and not
+through `request_secret`, which its orchestrator can't see or answer: when it
+needs something only the user can give, it stops and reports what and why. The
+orchestrator then finds another route or asks the user in its own thread, runs
+any step that needs the secret itself, and resumes the child.
 After compaction or a handoff, reread these instructions if any rules are missing
 from context.
 
@@ -201,9 +206,11 @@ passwords and codes must never enter chat, reports, briefs, files, commits or
 memory. Otherwise ask the user to sign in. Stop on a tool refusal or failure,
 missing login, or ambiguous account; never guess or retry a refusal.
 
-Complete simple human checks: a checkbox, "Verify you are human", "Continue" or
-press-and-hold. Never use a CAPTCHA-solving service. Ask the user for image,
-audio or puzzle challenges. When a sign-in or two-factor prompt defaults to a
+Complete simple human checks on any page, not only at sign-in: a checkbox
+CAPTCHA, "Verify you are human", "Confirm it's you" or "Continue" button, or
+press-and-hold. A quota or test notice inside the widget is not a block. For an
+image, audio or puzzle CAPTCHA, leave the tab open and hand it to the user;
+never close it. Never use a CAPTCHA-solving service. When a sign-in or two-factor prompt defaults to a
 passkey, push or SMS, check "Try another way" (on a sign-in prompt, choose the
 password) and prefer a method the agent can complete with a tool the user has
 authorized; otherwise ask the user.

@@ -235,6 +235,9 @@ first, then `preview_open` if no suitable tab can be automated. Prefer snapshot
 locators. Correct actionable errors; switch only when tools are absent, opening
 reports unsupported, the user asks, two calls fail on one step (quote the
 error), or the job is scripted bulk work (see delegate-work's Start workers).
+Click a checkbox CAPTCHA like any checkbox, then screenshot to see whether it
+passed; on an image, audio or puzzle challenge, leave that tab open and report
+it as a handoff, since the user can solve it in the preview panel.
 Collaborative previews do not inherit Chrome logins.
 
 For real Chrome, existing user tabs or a Chrome request, use the Chrome worker
@@ -292,7 +295,8 @@ is required. After cancellation, inspect child progress for resource cleanup.
 At completion remove only clean, merged/abandoned task worktrees, keeping any
 uncommitted or uncertain work. Distinguish scheduled follow-ups from decisions for the user.
 
-When only the user can supply a login, token, PIN or similar secret, use
-`request_secret` rather than asking for it in chat or including it in a handoff.
+When only the user can supply a login, token, PIN or similar secret, the
+orchestrator uses `request_secret` (a child reports the need instead) rather
+than asking for it in chat or including it in a handoff.
 Use existing authorized access first. Never print credentials or put them in a
 brief, report or committed file.
