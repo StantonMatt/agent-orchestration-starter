@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Show a 1Password item's metadata without its secrets.
+
+    vault-meta <item title or id> [--vault Agents]
+
+Prints JSON: id, title, category, vault, URLs, tags, dates, file names and each
+field's id, label, type, purpose, section and op:// reference. Field values are
+shown except for concealed fields, one-time codes, SSH keys and notes (shown
+only as has_value); a card number shows only its last 4 digits. Plain `op item
+get` prints full card numbers and `--format json` prints everything, so agents
+read item details through this instead.
+"""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HIDDEN_TYPES = {'CONCEALED', 'OTP', 'SSHKEY'}
+
+
+def describe(item):
+    fields = []
+    for field in item.get('fields', []):
+        entry = {key: field[key] for key in ('id', 'label', 'type', 'purpose', 'reference') if field.get(key)}
+        section = (field.get('section') or {}).get('label')
+        if section:
+            entry['section'] = section
+        value = field.get('value')
+        if value in (None, ''):
+            entry['has_value'] = False
+        elif field.get('type') == 'CREDIT_CARD_NUMBER':
+            entry['last4'] = ''.join(c for c in str(value) if c.isdigit())[-4:]
+        elif field.get('type') in HIDDEN_TYPES or field.get('purpose') == 'NOTES':
+            entry['has_value'] = True
+        else:
+            entry['value'] = value
+        fields.append(entry)
+    return {
+        'id': item.get('id'), 'title': item.get('title'), 'category': item.get('category'),
+        'vault': (item.get('vault') or {}).get('name'),
+        'urls': [url.get('href') for url in item.get('urls', []) if url.get('href')],
+        'tags': item.get('tags', []), 'created_at': item.get('created_at'), 'updated_at': item.get('updated_at'),
+        'files': [file.get('name') for file in item.get('files', [])],
+        'fields': fields,
+    }
+
+
+def main(argv):
+    args = argv[1:]
+    vault = 'Agents'
+    if len(args) == 3 and args[1] == '--vault':
+        vault = args[2]
+    elif len(args) != 1 or args[0].startswith('-'):
+        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        return 2
+    shim = Path(__file__).resolve().with_name('op')
+    result = subprocess.run([shim, 'item', 'get', args[0], '--vault', vault, '--format', 'json'],
+                            capture_output=True, text=True)
+    if result.returncode:
+        # op's own errors name the item, never a value.
+        sys.stderr.write(result.stderr)
+        return result.returncode
+    print(json.dumps(describe(json.loads(result.stdout)), ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

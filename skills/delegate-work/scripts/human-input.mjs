@@ -1,14 +1,15 @@
 /*
- * Person-like pacing and pointer paths for form fills and clicks, shared by
- * type-fill.mjs and agent-chrome.mjs. Bot-detection sensors on sign-in and
- * payment pages want time to report after a page loads, and they score mouse
- * movement; fills must stay quick, so every pause here is short and bounded.
- * Uses only Node built-ins.
+ * Person-like pacing and pointer paths for sign-ins, shared by the Codex
+ * Chrome helpers (type-fill.mjs, agent-chrome.mjs) and the agent Chrome
+ * (vault_signin.mjs, cdp_proxy.mjs). Bot sensors such as Akamai's want time
+ * to report after a page loads, and they score mouse movement; logins must
+ * stay quick, so every pause here is short and bounded.
  */
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const SETTLE_MS = [1000, 2000]; // after a recent load, before the first fill
 export const BETWEEN_FILLS_MS = [150, 500];
+export const RECENT_LOAD_MS = 2000; // a page loaded longer ago gets no settle pause
 export const LOAD_WAIT_MS = 5000; // most we wait for the load to finish
 export const MOVE_MS = [150, 400];
 export const MOVE_STEPS = [5, 8];
@@ -57,8 +58,8 @@ export function createPacer({ sleep = ms => delay(ms), random = Math.random, now
 // evaluate(), so it must stay self-contained. The Codex plugin's read-only
 // evaluate scope has no performance (or frameElement, parent, real top); there
 // the key is the document's URL and the load age is unknown (sinceLoadMs
-// undefined), so a first fill settles the full 1-2 s. Pages read with a full
-// scope (plain Playwright) report the age, and an old page gets no wait.
+// undefined), so a first fill settles the full 1-2 s. Real pages (agent
+// Chrome's Playwright) report the age, and an old page gets no wait.
 export function readLoadState(element) {
   const doc = element?.ownerDocument ?? document;
   const perf = doc.defaultView?.performance;
@@ -143,7 +144,7 @@ export function readTopFrame() {
 // Human-check widgets by frame address: the checkbox frames of reCAPTCHA,
 // hCaptcha and Cloudflare Turnstile, and the `-challenge` frames that hold an
 // image, audio or puzzle test only a person may solve. An invisible reCAPTCHA
-// has no checkbox, so it is not one.
+// has no checkbox, so it is not one. Shared by both Chrome routes.
 export function checkFrameKind(address) {
   let url;
   try { url = new URL(address); } catch { return null; }

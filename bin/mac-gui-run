@@ -1,0 +1,73 @@
+#!/bin/bash
+# mac-gui-run <command> [args...]: run a command in the Mac's logged-in desktop
+# session, stream its output and exit with its status.
+#
+# Commands started over SSH run in their own security session, where the login
+# keychain is locked, so codesign and xcodebuild signing fail with
+# errSecInternalComponent (sudo launchctl asuser doesn't change that). A launchd
+# job in the gui/<uid> domain runs in the desktop session, whose keychain is
+# unlocked, so it signs without the login password. The job gets this shell's
+# environment and working directory.
+set -euo pipefail
+
+if (( $# == 0 )); then
+  echo 'usage: mac-gui-run <command> [args...]' >&2
+  exit 2
+fi
+if [[ $(uname -s) != Darwin ]]; then
+  echo 'mac-gui-run: runs on macOS only' >&2
+  exit 2
+fi
+if [[ $(stat -f %Su /dev/console) != "$(id -un)" ]]; then
+  echo "mac-gui-run: $(id -un) isn't logged in at the Mac's desktop, so there is no unlocked keychain to use" >&2
+  exit 3
+fi
+
+uid=$(id -u)
+label="local.agents.mac-gui-run.$$"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mac-gui-run.XXXXXX")
+tail_pid=''
+cleanup() {
+  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+  if [[ -n $tail_pid ]]; then kill "$tail_pid" 2>/dev/null || true; fi
+  rm -rf "${dir:?}"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+{
+  export -p
+  printf '{ cd %q && ' "$PWD"
+  printf '%q ' "$@"
+  printf '; } >%q 2>&1 </dev/null\n' "$dir/out"
+  printf 'echo $? >%q\n' "$dir/status"
+} > "$dir/job"
+cat > "$dir/job.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>$dir/job</string></array>
+<key>RunAtLoad</key><true/>
+<key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+EOF
+: > "$dir/out"
+tail -n +1 -f "$dir/out" &
+tail_pid=$!
+launchctl bootstrap "gui/$uid" "$dir/job.plist"
+
+until [[ -s $dir/status ]]; do
+  sleep 1
+  state=$(launchctl print "gui/$uid/$label" 2>/dev/null || true)
+  if [[ ! -s $dir/status && $state == *'state = not running'* && $state != *'runs = 0'* ]]; then
+    sleep 1
+    [[ -s $dir/status ]] && break
+    echo 'mac-gui-run: the job ended without reporting a status' >&2
+    exit 1
+  fi
+done
+sleep 1
+exit "$(cat "$dir/status")"

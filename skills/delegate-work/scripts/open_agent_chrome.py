@@ -20,6 +20,12 @@ import sys
 import time
 
 DEFAULT_NAME = "Agent Use"
+# Started without these, Chrome can't reach the keyring (KWallet), so it can't
+# decrypt its saved sign-ins: every profile signs out and Google sync pauses,
+# hiding the user's bookmarks (2026-12-14, from a worker's stripped environment).
+DESKTOP_VARS = ("DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
+SESSION_VARS = DESKTOP_VARS + ("DESKTOP_SESSION", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "KDE_FULL_SESSION",
+                               "KDE_SESSION_VERSION", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY")
 LAUNCH_GRACE = 60  # seconds a launch may take before Chrome lists the profile as open
 
 
@@ -66,7 +72,7 @@ def profile_open(directory: str, platform: str = sys.platform) -> bool:
 
 
 def launch_env(environ=os.environ) -> dict:
-    """The environment plus the session variables it lacks, from the user's systemd manager."""
+    """The environment plus the desktop session's variables it lacks, from the user's systemd manager."""
     env = dict(environ)
     try:
         shown = subprocess.run(["systemctl", "--user", "show-environment"], env=env, capture_output=True,
@@ -75,7 +81,7 @@ def launch_env(environ=os.environ) -> dict:
         shown = ""
     for line in shown.splitlines():
         key, _, value = line.partition("=")
-        if key and value and not value.startswith("$'") and not env.get(key):
+        if key in SESSION_VARS and value and not value.startswith("$'") and not env.get(key):
             env[key] = value
     return env
 
@@ -96,7 +102,7 @@ def main(argv=None) -> int:
     try:
         directory = profile_dir(args.name)
     except LookupError as error:
-        print(f"no single Chrome profile named {args.name!r} ({error}); create or select the agent profile", file=sys.stderr)
+        print(f"no single Chrome profile named {args.name!r} ({error}); report the profile unavailable", file=sys.stderr)
         return 2
     except (OSError, ValueError) as error:
         print(f"can't read Chrome's profile list: {type(error).__name__}", file=sys.stderr)
@@ -119,13 +125,11 @@ def main(argv=None) -> int:
             env = None
             if sys.platform != "darwin":
                 env = launch_env()
-                # Started without the session bus and a display (as from a worker's stripped
-                # environment), Chrome can't reach the desktop keyring, so it can't decrypt its
-                # saved sign-ins: every profile signs out and Google sync pauses.
-                desktop = env.get("DBUS_SESSION_BUS_ADDRESS") and (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
-                if not chrome_running() and not desktop:
+                # Without KDE_SESSION_VERSION, Chrome on KDE picks the KDE4 wallet.
+                required = DESKTOP_VARS + (("KDE_SESSION_VERSION",) if "KDE" in env.get("XDG_CURRENT_DESKTOP", "") else ())
+                if not chrome_running() and not all(env.get(key) for key in required):
                     print("not starting Chrome outside the desktop session: it couldn't reach the keyring and every "
-                          "profile would lose its sign-ins; report that the user must open Chrome", file=sys.stderr)
+                          "profile would lose its sign-ins; ask the user to open Chrome", file=sys.stderr)
                     return 3
             subprocess.Popen(open_command(directory), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)

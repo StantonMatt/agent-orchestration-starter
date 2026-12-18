@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Agents: no passkeys",
+  "version": "1",
+  "description": "Refuses passkey requests so sites show their other sign-in methods.",
+  "content_scripts": [{
+    "matches": ["<all_urls>"],
+    "js": ["no-passkeys.js"],
+    "run_at": "document_start",
+    "all_frames": true,
+    "match_about_blank": true,
+    "world": "MAIN"
+  }]
+}

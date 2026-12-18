@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""One fail-open Codex Stop nudge when Chrome work has no final cleanup call.
-
-When the current turn's node_repl code used the Chrome helpers or plugin APIs
-and no later finishAgentChrome() call followed, block the stop once and ask
-the agent to close its own tabs. Any parsing or IO problem lets the stop pass.
-"""
+"""One fail-open Codex Stop nudge when Chrome work has no final cleanup call."""
 
 import json
 import os
@@ -26,7 +21,7 @@ COMMENTS_OR_STRINGS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|' + JS_STRING)
 NODE_CALL = re.compile(r'\btools\.\w*node_repl(?:__|\.)js\s*\(\s*\{')
 CODE_FIELD = re.compile(r'(?:\bcode|"code"|\x27code\x27)\s*:\s*(' + JS_STRING + ')')
 LEADING_FIELDS = re.compile(r'\s*(?:(?:title|timeout_ms|"title"|"timeout_ms")\s*:\s*(?:' + JS_STRING + r'|\d+)\s*,\s*)*')
-CHROME_CALL = re.compile(r'\b(?:startAgentChrome|registerAgentChrome|openAgentTab|clickWithDialog|clickLikeAPerson|setupBrowserRuntime|finishAgentChrome)\s*\(|\b(?:tab|tabs|browser|[a-z]\w*(?:Tab|Browser)|tab\d+)\s*(?:\?\.|\.)|\bagent\s*\??\.\s*browsers\b')
+CHROME_CALL = re.compile(r'\b(?:startAgentChrome|registerAgentChrome|openAgentTab|clickWithDialog|setupBrowserRuntime|finishAgentChrome)\s*\(|\b(?:tab|tabs|browser|[a-z]\w*(?:Tab|Browser)|tab\d+)\s*(?:\?\.|\.)|\bagent\s*\??\.\s*browsers\b')
 
 
 def transcript_path(payload):
@@ -36,8 +31,7 @@ def transcript_path(payload):
     session = payload.get('session_id', '')
     if not isinstance(session, str) or not re.fullmatch(r'[a-fA-F0-9-]{36}', session):
         return None
-    # Some runtimes send no transcript_path; Codex keeps rollouts under its home.
-    roots = [Path.home() / '.codex']
+    roots = [Path.home() / '.t3' / 'codex-home', Path.home() / '.codex']
     if os.environ.get('CODEX_HOME'):
         roots.insert(0, Path(os.environ['CODEX_HOME']))
     for root in dict.fromkeys(roots):

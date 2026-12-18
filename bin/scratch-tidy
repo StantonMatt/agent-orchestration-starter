@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""Delete agent scratch untouched for 14 days: a backstop for agents that forget to clean up.
+
+Agents put large outputs in ~/.cache/agent-scratch/<project>/ and are told to
+delete them when done. Run daily by a systemd user timer (Linux) or a
+LaunchAgent (macOS), this deletes the highest folders (and loose files) under
+the root whose whole tree is older than the cutoff, by max(mtime, ctime) so
+tar/rsync extractions with old mtimes still count as new. Reading a file is
+not use (atime is ignored), so put a `.keep` in tool folders such as venvs
+that are only run. Large folders that must stay are descended into, so their
+old children can still go.
+
+Never deleted: the root itself; anything with a `.keep` in itself, an ancestor
+or a descendant; paths named in systemd unit files or LaunchAgent plists; paths
+one of this user's live processes has as cwd, executable, mapped or open file;
+and any folder whose tree could not be fully scanned (unreadable, vanishing or
+on another filesystem). If the unit files, plists or processes can't all be
+read, nothing is deleted. Symlinks are never followed: a symlink is deleted,
+never its target, and nothing is deleted once a folder above it is no longer
+a real folder inside the root.
+
+  scratch-tidy             delete and log to ~/.cache/scratch-tidy/scratch-tidy.log
+  scratch-tidy --dry-run   print what would be deleted and the total; delete nothing
+  scratch-tidy --install   install and enable the daily timer/LaunchAgent
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import math
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Optional
+
+HOME = Path.home()
+DAYS = 14
+DESCEND_BYTES = 256 * 1024 ** 2   # look inside a kept folder for old children only when it is this large
+KEEP = ".keep"
+STATE_DIR = HOME / ".cache/scratch-tidy"
+LOG_FILE = STATE_DIR / "scratch-tidy.log"
+LOCK_FILE = STATE_DIR / "lock"
+LOG_MAX_BYTES = 1024 ** 2
+LABEL = "scratch-tidy"
+MAC_LABEL = "com.example.scratch-tidy"
+GB = 1024 ** 3
+
+
+def default_root() -> Path:
+    return HOME / ".cache/agent-scratch"
+
+
+def unit_dirs() -> list[Path]:
+    return [HOME / ".config/systemd/user", Path("/etc/systemd/user"), Path("/etc/systemd/system")]
+
+
+def plist_dirs() -> list[Path]:
+    return [HOME / "Library/LaunchAgents", Path("/Library/LaunchAgents")]
+
+
+def entry_time(st: os.stat_result) -> float:
+    """Last time an entry was touched: tar/rsync keep old mtimes, but ctime is the extraction time.
+
+    atime is left out on purpose: one bulk read (grep -r, a backup, an indexer)
+    refreshes every file's atime and would keep the whole root for 14 days.
+    """
+    return max(st.st_mtime, st.st_ctime)
+
+
+# ---------------------------------------------------------------- scan
+
+@dataclass
+class Node:
+    path: str
+    is_dir: bool
+    newest: float
+    size: int = 0
+    complete: bool = True       # every entry in the tree was scanned
+    keep_self: bool = False     # a .keep directly inside
+    keep_inside: bool = False   # a .keep anywhere in the tree
+    foreign_inside: bool = False  # an entry owned by another user (root from a container): never ours to delete
+    parent: Optional["Node"] = field(default=None, repr=False)
+    children: list["Node"] = field(default_factory=list, repr=False)
+
+
+def scan(path: str, dev: int) -> Node:
+    """Scan a tree without following symlinks or crossing filesystems; no recursion, any depth."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return Node(path, True, float("inf"), complete=False)
+    top = Node(path, stat.S_ISDIR(st.st_mode), entry_time(st), st.st_blocks * 512,
+               foreign_inside=st.st_uid != os.getuid())
+    if not top.is_dir:
+        return top
+    if st.st_dev != dev:
+        top.complete = False
+        return top
+    seen: set[tuple[int, int]] = set()
+    order, stack = [], [top]
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        try:
+            with os.scandir(node.path) as entries:
+                listing = list(entries)
+        except OSError:
+            node.complete = False
+            continue
+        for entry in listing:
+            try:
+                est = entry.stat(follow_symlinks=False)
+            except OSError:  # vanished or unreadable: something is busy here
+                node.complete = False
+                continue
+            if entry.name == KEEP:
+                node.keep_self = True
+            size = est.st_blocks * 512
+            if est.st_nlink > 1 and not stat.S_ISDIR(est.st_mode):
+                key = (est.st_dev, est.st_ino)
+                size = 0 if key in seen else size
+                seen.add(key)
+            child = Node(entry.path, stat.S_ISDIR(est.st_mode), entry_time(est), size, parent=node,
+                         foreign_inside=est.st_uid != os.getuid())
+            node.children.append(child)
+            if not child.is_dir:
+                node.size += child.size
+                node.newest = max(node.newest, child.newest)
+                node.foreign_inside = node.foreign_inside or child.foreign_inside
+            elif est.st_dev != dev:
+                child.complete = False  # a mount point: never cross into it
+                node.complete = False
+            else:
+                stack.append(child)
+    for node in reversed(order):  # folders fold into their parents, children first
+        node.keep_inside = node.keep_inside or node.keep_self
+        parent = node.parent
+        if parent is not None:
+            parent.size += node.size
+            parent.newest = max(parent.newest, node.newest)
+            parent.complete = parent.complete and node.complete
+            parent.keep_inside = parent.keep_inside or node.keep_inside
+            parent.foreign_inside = parent.foreign_inside or node.foreign_inside
+    return top
+
+
+# ---------------------------------------------------------------- protection
+
+def reference_pattern(spellings: Iterable[str]) -> re.Pattern:
+    """Ways a unit file or plist can spell a path under the root."""
+    home = str(HOME)
+    prefixes = set()
+    for spelling in spellings:
+        prefixes.add(spelling)
+        if spelling.startswith(home + "/"):
+            rest = spelling[len(home):]
+            prefixes.update({"~" + rest, "%h" + rest, "$HOME" + rest, "${HOME}" + rest})
+    alternatives = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
+    return re.compile(r"(?:%s)(/[^\s\"'<>;|&`]+)" % alternatives)
+
+
+def raise_unless_missing(error: OSError) -> None:
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
+def config_texts(dirs: Iterable[Path], plists: Iterable[Path]) -> Iterable[str]:
+    """Unit files and plists; a missing folder or file is skipped, any other read error raises."""
+    for directory in dirs:
+        for dirpath, _, filenames in os.walk(directory, onerror=raise_unless_missing, followlinks=False):
+            for name in filenames:
+                try:
+                    with open(os.path.join(dirpath, name), "rb") as handle:
+                        yield handle.read(1024 ** 2).decode("utf-8", "replace")
+                except FileNotFoundError:  # vanished or a dangling link
+                    continue
+    for directory in plists:
+        try:
+            names = sorted(os.listdir(directory))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if not name.endswith(".plist"):
+                continue
+            try:
+                raw = Path(directory, name).read_bytes()
+            except FileNotFoundError:
+                continue
+            try:
+                yield "\n".join(plist_strings(plistlib.loads(raw)))
+            except Exception:
+                yield raw.decode("utf-8", "replace")
+
+
+def plist_strings(value) -> Iterable[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            yield from plist_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from plist_strings(item)
+
+
+def referenced_paths(root: str, texts: Iterable[str], spellings: Iterable[str] = ()) -> set[str]:
+    """Paths under the (resolved) root that the texts name, however the root is spelled."""
+    pattern = reference_pattern({root, *spellings})
+    found = set()
+    for text in texts:
+        for match in pattern.finditer(text):
+            rest = match.group(1).rstrip("),.")
+            path = os.path.normpath(root + rest)
+            if path != root:
+                found.update({path, os.path.realpath(path)})
+    return found
+
+
+def under(path: str, root: str) -> bool:
+    return path.startswith(root + "/")
+
+
+def proc_status(base: str) -> dict[str, list[str]]:
+    with open(os.path.join(base, "status")) as handle:
+        return {key: value.split() for key, _, value in (line.partition(":") for line in handle)}
+
+
+def linux_live_paths(root: str, proc: str = "/proc") -> set[str]:
+    """Paths this user's processes use. Processes the kernel never lets us read are skipped: other
+    users' and groups' (root's, containers'), ours with capabilities we lack (systemd --user) and
+    non-dumpable ones, whose entries belong to root (ssh-agent, codex). Any other read error,
+    except the process exiting, raises so the caller deletes nothing."""
+    uid, gid = os.getuid(), os.getgid()
+    mine = int(proc_status(os.path.join(proc, "self"))["CapPrm"][0], 16)
+    found = set()
+    for pid in os.listdir(proc):
+        if not pid.isdigit():
+            continue
+        base = os.path.join(proc, pid)
+        try:
+            status = proc_status(base)
+            if (status["Uid"] != [str(uid)] * 4 or status["Gid"] != [str(gid)] * 4
+                    or int(status["CapPrm"][0], 16) & ~mine or os.lstat(os.path.join(base, "cwd")).st_uid != uid):
+                continue
+            links = [os.path.join(base, "cwd"), os.path.join(base, "exe")]
+            links += [os.path.join(base, "fd", fd) for fd in os.listdir(os.path.join(base, "fd"))]
+            for link in links:
+                try:
+                    target = os.readlink(link)
+                except FileNotFoundError:  # fd closed since listed, or a zombie's cwd
+                    continue
+                target = target[:-len(" (deleted)")] if target.endswith(" (deleted)") else target
+                if under(target, root):
+                    found.add(target)
+            with open(os.path.join(base, "maps")) as handle:
+                for line in handle:
+                    parts = line.rstrip("\n").split(None, 5)
+                    if len(parts) == 6 and under(parts[5], root):
+                        found.add(parts[5].replace(" (deleted)", ""))
+        except (FileNotFoundError, ProcessLookupError):  # the process exited
+            continue
+    return found
+
+
+def parse_lsof(output: str, root: str) -> set[str]:
+    return {line[1:] for line in output.splitlines() if line.startswith("n") and under(line[1:], root)}
+
+
+def mac_live_paths(root: str) -> set[str]:
+    """All of this user's open files, cwds and mapped files in one lsof call; `lsof +D` walks the tree and is too slow."""
+    result = subprocess.run(["lsof", "-n", "-P", "-w", "-u", str(os.getuid()), "-F", "n"],
+                            capture_output=True, text=True, timeout=300)
+    if "\np" not in "\n" + result.stdout:
+        raise OSError(f"lsof listed no processes (exit {result.returncode}): {result.stderr.strip()[:200]}")
+    return parse_lsof(result.stdout, root)
+
+
+def live_paths(root: str, platform: str = sys.platform) -> set[str]:
+    if platform == "darwin":
+        return mac_live_paths(root)
+    return linux_live_paths(root)
+
+
+# ---------------------------------------------------------------- select
+
+@dataclass
+class Plan:
+    delete: list[Node] = field(default_factory=list)
+    kept: list[tuple[Node, str]] = field(default_factory=list)  # old entries kept, with why
+
+
+def select(root: Node, cutoff: float, protected: set[str], descend_bytes: Optional[int] = None) -> Plan:
+    """Pick the highest old entries; look inside large kept folders for old children."""
+    descend_bytes = DESCEND_BYTES if descend_bytes is None else descend_bytes
+    plan = Plan()
+    if root.keep_self:
+        return plan
+
+    def covered(path: str) -> Optional[str]:
+        """Why a path must stay whole: protected itself or below a protected path."""
+        for p in protected:
+            if p == path or under(path, p):
+                return "in use or referenced"
+        return None
+
+    def holds(path: str) -> bool:
+        return any(under(p, path) for p in protected)
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        for child in sorted(node.children, key=lambda c: c.path):
+            if child.keep_self:
+                continue
+            why = covered(child.path)
+            if why:
+                if child.newest < cutoff:
+                    plan.kept.append((child, why))
+                continue
+            reasons = []
+            if not child.complete:
+                reasons.append("not fully scanned")
+            if child.keep_inside:
+                reasons.append(".keep inside")
+            if child.foreign_inside:
+                reasons.append("owned by another user")
+            if holds(child.path):
+                reasons.append("holds a path in use or referenced")
+            if child.newest >= cutoff:
+                reasons.append("recent")
+            if not reasons:
+                plan.delete.append(child)
+                continue
+            if child.newest < cutoff:
+                plan.kept.append((child, ", ".join(reasons)))
+            if child.is_dir and child.complete and child.size >= descend_bytes:
+                stack.append(child)
+    plan.delete.sort(key=lambda n: n.path)
+    return plan
+
+
+# ---------------------------------------------------------------- delete
+
+def anchored(path: str, root: str, dev: int) -> bool:
+    """Every folder from the root down to the path is a real folder on the root's filesystem."""
+    current = os.path.dirname(path)
+    if not (current == root or under(current, root)) or os.path.realpath(current) != current:
+        return False  # a symlink was swapped in somewhere above the path
+    while True:
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return False
+        if not stat.S_ISDIR(st.st_mode) or st.st_dev != dev:
+            return False
+        if current == root:
+            return True
+        current = os.path.dirname(current)
+
+
+def keep_above(path: str, root: str) -> bool:
+    current = os.path.dirname(path)
+    while current == root or under(current, root):
+        if os.path.lexists(os.path.join(current, KEEP)):
+            return True
+        current = os.path.dirname(current)
+    return False
+
+
+def remove(node: Node, root: str, dev: int, cutoff: float, protected: Iterable[str] = (),
+           root_ino: Optional[int] = None) -> Optional[str]:
+    """Recheck and rescan just before deleting so nothing used, pinned or written since the scan goes,
+    and nothing outside the root; return an error or None."""
+    if not anchored(node.path, root, dev):
+        return "no longer inside the scratch root; kept"
+    if any(p == node.path or under(node.path, p) or under(p, node.path) for p in protected):
+        return "in use or referenced; kept"
+    if keep_above(node.path, root):
+        return ".keep above it; kept"
+    fresh = scan(node.path, dev)
+    if not fresh.complete or fresh.keep_inside or fresh.foreign_inside or fresh.newest >= cutoff:
+        return "changed since the scan; kept"
+    if not anchored(node.path, root, dev):
+        return "no longer inside the scratch root; kept"
+    errors = []
+    # Delete relative to folder descriptors opened from the root without following
+    # symlinks, so a folder swapped for a symlink after the checks can't redirect it.
+    try:
+        parent = open_below(os.path.dirname(node.path), root, dev, root_ino)
+    except OSError as error:
+        return f"no longer inside the scratch root ({error}); kept"
+    try:
+        name = os.path.basename(node.path)
+        if fresh.is_dir:
+            remove_tree_at(parent, name, dev, errors)
+        else:
+            os.unlink(name, dir_fd=parent)  # a file or a symlink, never its target
+    except OSError as error:
+        errors.append(str(error))
+    finally:
+        os.close(parent)
+    return "; ".join(errors[:3]) or None
+
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def open_below(path: str, root: str, dev: int, root_ino: Optional[int] = None) -> int:
+    """Open path's folder by walking down from the root, refusing symlinks and other filesystems.
+    The root is a realpath, so it is opened without following symlinks and must still be the
+    folder that was scanned (same device and inode)."""
+    fd = os.open(root, DIR_FLAGS)
+    try:
+        st = os.fstat(fd)
+        if st.st_dev != dev or (root_ino is not None and st.st_ino != root_ino):
+            raise OSError("the scratch root was replaced")
+        relative = os.path.relpath(path, root)
+        for part in ([] if relative == "." else relative.split(os.sep)):
+            if part in ("", ".", ".."):
+                raise OSError(f"unexpected path part {part!r}")
+            child = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if os.fstat(fd).st_dev != dev:
+                raise OSError("another filesystem")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def remove_tree_at(parent: int, name: str, dev: int, errors: list) -> None:
+    """Remove folder `name` inside the open folder `parent`, never following symlinks."""
+    try:
+        fd = os.open(name, DIR_FLAGS, dir_fd=parent)
+    except OSError as error:
+        errors.append(f"{name}: {error}")
+        return
+    try:
+        st = os.fstat(fd)
+        if st.st_dev != dev:
+            errors.append(f"{name}: another filesystem; kept")
+            return
+        if st.st_mode & 0o700 != 0o700:  # a read-only folder (Go and npm caches) refuses deletes inside
+            os.fchmod(fd, stat.S_IMODE(st.st_mode) | 0o700)
+        with os.scandir(fd) as entries:
+            children = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for child, is_dir in children:
+            if is_dir:
+                remove_tree_at(fd, child, dev, errors)
+            else:
+                try:
+                    os.unlink(child, dir_fd=fd)
+                except OSError as error:
+                    errors.append(f"{child}: {error}")
+    finally:
+        os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=parent)
+    except OSError as error:
+        errors.append(f"{name}: {error}")
+
+
+# ---------------------------------------------------------------- main
+
+def rotate_log() -> None:
+    try:
+        if LOG_FILE.stat().st_size > LOG_MAX_BYTES:
+            os.replace(LOG_FILE, LOG_FILE.with_name(LOG_FILE.name + ".1"))
+    except OSError:
+        pass
+
+
+def make_logger(echo: bool) -> Callable[[str], None]:
+    def log(message: str) -> None:
+        line = f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {message}"
+        if echo:
+            print(line)
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass
+    return log
+
+
+def day(timestamp: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(timestamp))
+
+
+def describe(node: Node) -> str:
+    return f"{node.path} {node.size / GB:.2f} GB newest {day(node.newest)}"
+
+
+def safe_root(root: str) -> Optional[str]:
+    """Refuse roots whose deletion scope would include the home folder or the whole disk."""
+    home = os.path.realpath(str(HOME))
+    if root in ("/", home) or under(home, root):
+        return f"refusing root {root}: it holds the home folder"
+    return None
+
+
+def protected_paths(root: str, root_path: Path, platform: str) -> set[str]:
+    """Paths service configs name or live processes use; raises when either can't be fully read."""
+    spellings = {os.path.abspath(str(root_path)), os.path.abspath(str(default_root()))}
+    return referenced_paths(root, config_texts(unit_dirs(), plist_dirs()), spellings) | live_paths(root, platform)
+
+
+def tidy(root_path: Path, days: float, dry_run: bool, now: Optional[float] = None,
+         platform: str = sys.platform, out: Callable[[str], None] = print) -> int:
+    def abort(error: Exception) -> int:
+        message = f"error: can't tell which paths are referenced or in use, deleting nothing: {error}"
+        out(message)
+        if not dry_run:
+            make_logger(echo=False)(message)
+        return 1
+
+    now = time.time() if now is None else now
+    cutoff = now - days * 86400
+    root = os.path.realpath(str(root_path))
+    problem = safe_root(root)
+    if problem:
+        out(f"error: {problem}")
+        return 2
+    try:
+        root_st = os.lstat(root)
+    except FileNotFoundError:
+        out(f"nothing to do: {root} does not exist")
+        return 0
+    if not stat.S_ISDIR(root_st.st_mode):
+        out(f"error: {root} is not a directory")
+        return 2
+    try:
+        protected = protected_paths(root, root_path, platform)
+    except (OSError, subprocess.SubprocessError) as error:
+        return abort(error)
+    tree = scan(root, root_st.st_dev)
+    plan = select(tree, cutoff, protected)
+    total = sum(node.size for node in plan.delete)
+    if dry_run:
+        for node in plan.delete:
+            out(f"would delete {describe(node)}")
+        for node, why in plan.kept:
+            out(f"keep {node.path} ({why})")
+        out(f"dry run: {len(plan.delete)} entries, {total / GB:.1f} GB would be deleted "
+            f"(untouched since {day(cutoff)}); {len(plan.kept)} old entries kept")
+        return 0
+    try:  # the scan can take a while: refresh what is in use before deleting anything
+        protected = protected_paths(root, root_path, platform)
+    except (OSError, subprocess.SubprocessError) as error:
+        return abort(error)
+    log = make_logger(echo=sys.stdout.isatty())
+    freed, count, failures = 0, 0, 0
+    for node in plan.delete:
+        error = remove(node, root, root_st.st_dev, cutoff, protected, root_st.st_ino)
+        if error is None:
+            freed += node.size
+            count += 1
+            log(f"deleted {describe(node)}")
+        elif error.endswith("kept"):
+            log(f"skipped {node.path}: {error}")
+        else:
+            failures += 1
+            log(f"failed {node.path}: {error}")
+    log(f"total {count} entries, {freed / GB:.2f} GB deleted" + (f", {failures} failed" if failures else ""))
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------- install
+
+TIMER = """[Unit]
+Description=Delete agent scratch untouched for 14 days
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target
+"""
+
+SERVICE = f"""[Unit]
+Description=Delete agent scratch untouched for 14 days
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/{LABEL}
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+"""
+
+
+def mac_plist(program: str) -> dict:
+    return {
+        "Label": MAC_LABEL,
+        "ProgramArguments": [program],
+        "StartCalendarInterval": {"Hour": 5, "Minute": 30},
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "LowPriorityIO": True,
+        "Nice": 19,
+        "ProcessType": "Background",
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": str(STATE_DIR / "launchd.err"),
+    }
+
+
+def run(cmd: list[str], timeout: float = 10) -> Optional[str]:
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def write_if_changed(path: Path, data: bytes) -> bool:
+    try:
+        if path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return True
+
+
+def install(platform: str = sys.platform) -> int:
+    # Only touch the service manager for the account's real HOME (tests use a fake one).
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir) == HOME
+    if platform == "darwin":
+        plist = HOME / f"Library/LaunchAgents/{MAC_LABEL}.plist"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)  # launchd's stderr path
+        changed = write_if_changed(plist, plistlib.dumps(mac_plist(str(HOME / ".local/bin" / LABEL))))
+        if not real_home:
+            print(f"wrote {plist} (not loaded: HOME is not the account's home)")
+            return 0
+        domain = f"gui/{os.getuid()}"
+        loaded = run(["launchctl", "print", f"{domain}/{MAC_LABEL}"]) is not None
+        if loaded and changed:
+            subprocess.run(["launchctl", "bootout", f"{domain}/{MAC_LABEL}"], capture_output=True)
+            loaded = False
+        if not loaded:
+            result = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+            if result.returncode:
+                print(f"error: launchctl bootstrap failed: {result.stderr.strip()}", file=sys.stderr)
+                return 1
+        print(f"{'loaded' if changed or not loaded else 'ok'} {plist}")
+        return 0
+    units = HOME / ".config/systemd/user"
+    changed = write_if_changed(units / f"{LABEL}.service", SERVICE.encode())
+    changed = write_if_changed(units / f"{LABEL}.timer", TIMER.encode()) or changed
+    if not real_home:
+        print(f"wrote {units}/{LABEL}.timer (not enabled: HOME is not the account's home)")
+        return 0
+    if not shutil.which("systemctl"):
+        print("error: systemctl not found", file=sys.stderr)
+        return 1
+    if changed:
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    enabled = run(["systemctl", "--user", "is-enabled", f"{LABEL}.timer"])
+    active = run(["systemctl", "--user", "is-active", f"{LABEL}.timer"])
+    if changed or not enabled or not active:
+        result = subprocess.run(["systemctl", "--user", "enable", "--now", f"{LABEL}.timer"],
+                                capture_output=True, text=True)
+        if result.returncode:
+            print(f"error: enabling {LABEL}.timer failed: {result.stderr.strip()}", file=sys.stderr)
+            return 1
+        print(f"enabled {units}/{LABEL}.timer")
+    else:
+        print(f"ok {units}/{LABEL}.timer")
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--dry-run", action="store_true", help="print what would be deleted and the total; delete nothing")
+    parser.add_argument("--install", action="store_true", help="install and enable the daily timer or LaunchAgent")
+    parser.add_argument("--days", type=float, default=DAYS, help=f"delete what is untouched this many days (default {DAYS})")
+    parser.add_argument("--root", type=Path, default=None, help="scratch root (default ~/.cache/agent-scratch)")
+    args = parser.parse_args(argv)
+    if args.install:
+        return install()
+    if not (math.isfinite(args.days) and args.days > 0):
+        parser.error("--days must be a positive number")
+    if args.dry_run:
+        return tidy(args.root or default_root(), args.days, dry_run=True)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("another scratch-tidy run is in progress")
+            return 0
+        rotate_log()
+        return tidy(args.root or default_root(), args.days, dry_run=False)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

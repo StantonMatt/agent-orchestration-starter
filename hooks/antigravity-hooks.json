@@ -1,0 +1,11 @@
+{
+  "idle-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ~/.claude/hooks/antigravity_idle_stop.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

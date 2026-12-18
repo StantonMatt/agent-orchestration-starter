@@ -1,0 +1,73 @@
+#!/bin/bash
+# agent-op-shim: run the real 1Password CLI as the Agents service account.
+#
+# Installed as ~/.local/bin/op so agents' plain `op ...` never falls back to the
+# 1Password desktop app integration, which shows an "Authorize" prompt.
+# It reads OP_SERVICE_ACCOUNT_TOKEN from ~/.config/op/agents-service-account.token
+# when the variable is unset or empty, keeps a token already set, turns the
+# desktop app integration off, and execs the real op found on PATH (skipping
+# this shim and any other copy of it). It never prints the token.
+
+# Never trace this script: xtrace would print the token.
+{ set +x; } 2>/dev/null
+set -u
+
+me=op-shim
+token_file="${HOME:-}/.config/op/agents-service-account.token"
+marker=agent-op-shim
+
+if [[ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
+  if [[ -z "${HOME:-}" ]]; then
+    printf '%s: HOME is not set, so the service-account token file cannot be found; refusing to use the 1Password desktop app.\n' "$me" >&2
+    exit 1
+  fi
+  if [[ ! -f "$token_file" || ! -r "$token_file" ]]; then
+    printf '%s: %s is missing or unreadable; refusing to fall back to the 1Password desktop app.\n' "$me" "$token_file" >&2
+    exit 1
+  fi
+  token=$(<"$token_file") || {
+    printf '%s: could not read %s; refusing to fall back to the 1Password desktop app.\n' "$me" "$token_file" >&2
+    exit 1
+  }
+  token=${token//[[:space:]]/}
+  if [[ -z "$token" ]]; then
+    printf '%s: %s is empty; refusing to fall back to the 1Password desktop app.\n' "$me" "$token_file" >&2
+    exit 1
+  fi
+  export OP_SERVICE_ACCOUNT_TOKEN="$token"
+  unset token
+fi
+
+# Service-account mode only: no desktop app integration, and no Connect server
+# (Connect variables would take precedence over the service account).
+export OP_BIOMETRIC_UNLOCK_ENABLED=false
+unset OP_CONNECT_HOST OP_CONNECT_TOKEN
+
+self=${BASH_SOURCE[0]}
+
+is_shim() {
+  # Any copy of this shim (this file, a symlink to it, or another checkout).
+  # Builtins only, so this works with a bare PATH; the marker is on line 2.
+  [[ "$1" -ef "$self" ]] && return 0
+  local second=''
+  { IFS= read -r -n 200 _; IFS= read -r -n 200 second; } < "$1" 2>/dev/null
+  [[ "$second" == *"$marker"* ]]
+}
+
+real=''
+IFS=: read -r -a path_dirs <<< "${PATH:-}"
+for dir in ${path_dirs[@]+"${path_dirs[@]}"}; do
+  [[ -n "$dir" ]] || continue
+  candidate="$dir/op"
+  [[ -f "$candidate" && -x "$candidate" ]] || continue
+  is_shim "$candidate" && continue
+  real=$candidate
+  break
+done
+
+if [[ -z "$real" ]]; then
+  printf '%s: the real 1Password CLI (op) was not found on PATH.\n' "$me" >&2
+  exit 127
+fi
+
+exec "$real" "$@"

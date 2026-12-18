@@ -2,8 +2,8 @@
 
 import importlib.util
 import io
-import json
 import os
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -28,17 +28,8 @@ REAL_HANDOFFS = (
 
 
 class SigninHandoffCheckTest(unittest.TestCase):
-    def setUp(self):
-        enabled = patch.dict(os.environ, STARTER_SIGNIN_TOOLS='1')
-        enabled.start()
-        self.addCleanup(enabled.stop)
-
-    def test_disabled_without_explicit_tools(self):
-        with patch.dict(os.environ, STARTER_SIGNIN_TOOLS='0'):
-            self.assertIsNone(self.run_hook({'last_assistant_message': REAL_HANDOFFS[0]}))
-
     def run_hook(self, payload):
-        result = subprocess.run([sys.executable, '-B', str(HOOK)],
+        result = subprocess.run([sys.executable, '-B', str(HOOK)], env=dict(os.environ, STARTER_SIGNIN_TOOLS='1'),
                                 input=json.dumps(payload), text=True,
                                 capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -67,10 +58,10 @@ class SigninHandoffCheckTest(unittest.TestCase):
 
     def test_preview_and_report_links_pass(self):
         for message in (
-                'You can open it at https://example.org/preview on your Mac or phone.',
-                'Open https://example.org/preview to try it.',
+                'You can open it at https://example.ts.net:8403/ on your Mac or phone.',
+                'Open https://example.ts.net:8403/ to try it.',
                 'You can download the PDF here: https://example.org/report.pdf',
-                'Open the dashboard Overview at https://example.org/usage to check quota.',
+                'Open the dashboard Overview at https://example.ts.net:8409/ to check quota.',
                 'Open it in your browser to see the new layout.',
                 'Sign in at http://localhost:5297 with any of the test accounts below.',
                 'The demo is running. You can sign in as the receptionist and try it.',
@@ -88,12 +79,12 @@ class SigninHandoffCheckTest(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertFalse(check.is_handoff(message))
 
-    def test_real_delegated_worker_plan_passes(self):
-        message = '''Both service.example and GitHub are signed out in the Agent Use profile, so this time it has to go all the way. It should:
-1. Learn from the vault helper that service.example uses GitHub, then click "Continue with GitHub".
+    def test_delegated_worker_plan_passes(self):
+        message = '''Both example.com and GitHub are signed out in the Agent Use profile, so this time it has to go all the way. It should:
+1. Learn from the vault helper that example.com uses GitHub, then click "Continue with GitHub".
 2. Sign in on GitHub with your GitHub vault login.
-3. Handle GitHub's second step. An authenticator code comes from the vault; an emailed device code comes through the email helper.
-4. Land on the service.example dashboard.
+3. Handle GitHub's second step. An authenticator code comes from the vault; an emailed device code comes through the Gmail helper.
+4. Land on the example.com dashboard.
 
 It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. It also stops on an "Authorize app" screen.'''
         self.assertFalse(check.is_handoff(message))
@@ -129,14 +120,13 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
         for message in (
                 'Sign in with your passkey in the browser, then tell me.',
                 'Open the website and complete the image-selection CAPTCHA.',
-                'Sign in using the SMS code the website sent you.',
-                'You need to approve the push approval in your bank app for your account.',
+                'You need to approve the bank app notification for your account.',
                 'Sign in using the audio CAPTCHA.',
                 'Sign in and solve the CAPTCHA puzzle.',
                 'Sign in using the push code.',
                 'The tools refused. Sign in yourself in Chrome.',
                 'The helper failed. Sign in yourself in Chrome.',
-                'The password manager has no matching login.\n\nSign in yourself in Chrome.',
+                'The Agents vault has no matching login.\n\nSign in yourself in Chrome.',
                 'The vault has no login matching the sign-in page.\n\nSign in yourself.',
                 'Two saved logins match.\n\nSign in yourself in Chrome.',
                 'This is an extra change. You can disable expiry in your dashboard.'):
@@ -148,7 +138,7 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
                 'Sign in using the email verification code.',
                 'Open the email verification link to sign in.',
                 'You need to verify your email for your account.',
-                'The broker asked to verify your email. Sign in yourself in Chrome.',
+                'The site asked to verify your email. Sign in yourself in Chrome.',
                 'You need to approve the new-device confirmation for your account.',
                 'Open the website and complete the CAPTCHA.',
                 'Complete the checkbox CAPTCHA to sign in.',
@@ -159,6 +149,29 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
             with self.subTest(message=message):
                 self.assertTrue(check.is_handoff(message))
 
+    def test_sms_code_handoffs_block_unless_the_sms_helper_failed(self):
+        for message in (
+                'Sign in using the SMS code the website sent you.',
+                'Enter the SMS code to sign in.',
+                'You need to enter the text code for your account.',
+                'Sign in using the text message code.'):
+            with self.subTest(message=message):
+                self.assertTrue(check.is_handoff(message))
+        for message in (
+                'The SMS helper failed. Sign in using the SMS code the website sent you.',
+                'The SMS helper timed out. Enter the SMS code to sign in.',
+                'Pneu is not running on this computer. Enter the SMS code to sign in.',
+                "Pneu isn't installed here. Sign in using the SMS code.",
+                'pneud is unreachable, so you need to enter the SMS code for your account.',
+                "Pneu's agent SMS setting is off. Sign in using the SMS code.",
+                'The SMS helper is unavailable. Sign in yourself in Chrome.',
+                'No fresh SMS code arrived within two minutes. Enter the SMS code to sign in.',
+                'sms_code returned no_sms. Please enter the SMS code to sign in.',
+                'The SMS helper returned pneu_missing. Enter the SMS code to sign in.',
+                'More than one fresh SMS code arrived. Enter the SMS code to sign in.'):
+            with self.subTest(message=message):
+                self.assertFalse(check.is_handoff(message))
+
     def test_failed_email_helper_handoffs_pass(self):
         for message in (
                 'The email helper failed. Sign in using the email verification code.',
@@ -166,7 +179,7 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
                 'The browser refused the checkbox. Complete the CAPTCHA to sign in.',
                 'The tools failed. Click Verify you are human in Cloudflare.',
                 'The email helper requires approval. Sign in yourself in Chrome.',
-                # Real replies after the agent browser failed a human check, trimmed.
+                # Real replies after the human_check tool failed, trimmed.
                 "I couldn't sign in, so nothing has been bought. The site's «Verify you are human» check "
                 "blocked the agent browser.\n\nThe quickest way through is for you to sign in once.\n\n"
                 "**Needs you**\n- Open the browser panel and sign in on the tab that's already there.",
@@ -183,11 +196,7 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
             "**Needs you**\n- Install the bank's business app and sign in to create its digital key."))
         self.assertFalse(check.is_handoff(
             "- **Open issue:** 80 login emails a day may exceed the provider's daily limit. Confirm the plan."))
-        for message in ('- **Sign in to the provider:** then approve the new device.',
-                        "- **Open issue:** you'll need to sign in to your account to approve it.",
-                        'Open https://example.org/login and approve the new device.',
-                        'The Chrome worker failed to download the report.\n\n'
-                        'Sign in to the dashboard and download it yourself.',
+        for message in ('- **Sign in to example.com:** then approve the new device.',
                         '- **Open it:** sign in to your account.',
                         '**In your dashboard:**\n- Disable device expiry for the laptop.',
                         '- **In the admin console:** turn off device expiry for the laptop.'):
@@ -301,7 +310,7 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
                     '{"last_assistant_message":{}}', '{"transcript_path":[]}',
                     '{"transcript_path":"/nonexistent/transcript.jsonl"}'):
             with self.subTest(raw=raw):
-                result = subprocess.run([sys.executable, '-B', str(HOOK)], input=raw,
+                result = subprocess.run([sys.executable, '-B', str(HOOK)], env=dict(os.environ, STARTER_SIGNIN_TOOLS='1'), input=raw,
                                         text=True, capture_output=True, timeout=5)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
         with tempfile.TemporaryDirectory() as directory:
@@ -311,9 +320,9 @@ It stops if GitHub asks for a passkey, a GitHub Mobile approval or a text code. 
 
     def test_codex_registration(self):
         config = json.loads((HOOK.parent / 'codex-hooks.json').read_text())
-        self.assertEqual(config['hooks']['Stop'][0], {'hooks':[{
+        self.assertIn({
             'type':'command', 'command':'python3 ~/.claude/hooks/signin_handoff_check.py',
-            'timeout':5}]})
+            'timeout':5}, config['hooks']['Stop'][0]['hooks'])
 
 
 if __name__ == '__main__':

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Print a masked Codex config. Requires Python 3.11+; never prints source text."""
+
+import argparse
+import datetime
+import json
+from pathlib import Path
+import re
+import sys
+import tomllib
+
+
+MASK = '<redacted>'
+SENSITIVE = re.compile(
+    r'key|token|secret|header|auth|env|password|bearer|credential|cookie', re.I)
+PREFIX = re.compile(r'^(?:sk-|gh[pousr]_|github_pat_|xox|Bearer\s)', re.I)
+
+
+def credential(value):
+    return isinstance(value, str) and (
+        bool(PREFIX.match(value)) or (
+            len(value) >= 20 and not any(c.isspace() or c in '/\\' for c in value)
+            and bool(re.search(r'[A-Za-z]', value)) and bool(re.search(r'[0-9]', value))))
+
+
+def mask(value, sensitive=False):
+    if isinstance(value, dict):
+        return {key: mask(item, sensitive or bool(SENSITIVE.search(key)))
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask(item, sensitive) for item in value]
+    return MASK if sensitive or credential(value) else value
+
+
+def quoted(value):
+    # JSON string escapes are also valid TOML basic-string escapes. ensure_ascii
+    # uses surrogate pairs for non-BMP characters, so emit Unicode directly.
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
+
+
+def key_name(key):
+    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else quoted(key)
+
+
+def scalar(value):
+    if isinstance(value, str):
+        return quoted(value)
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return '[' + ', '.join(scalar(item) for item in value) + ']'
+    if isinstance(value, dict):
+        return '{ ' + ', '.join(key_name(k) + ' = ' + scalar(v)
+                               for k, v in value.items()) + ' }'
+    return repr(value)
+
+
+def render(config):
+    lines = []
+
+    def table_array(value):
+        return isinstance(value, list) and bool(value) and all(isinstance(v, dict) for v in value)
+
+    def table(value, path, array=False):
+        # TOML requires parent scalars before child table headers. Parsed dicts
+        # retain key order; inline tables become ordinary sections here.
+        if path:
+            bracket = '[[' if array else '['
+            lines.append(bracket + '.'.join(key_name(k) for k in path) + bracket.replace('[', ']'))
+        for key, item in value.items():
+            if not isinstance(item, dict) and not table_array(item):
+                lines.append(key_name(key) + ' = ' + scalar(item))
+        for key, item in value.items():
+            if isinstance(item, dict):
+                if lines:
+                    lines.append('')
+                table(item, path + [key])
+            elif table_array(item):
+                for entry in item:
+                    if lines:
+                        lines.append('')
+                    table(entry, path + [key], array=True)
+
+    table(mask(config), [])
+    return '\n'.join(lines) + '\n'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--t3', action='store_true', help='read ~/.t3/codex-home')
+    group.add_argument('--home', type=Path, help='read config.toml from this Codex home')
+    args = parser.parse_args(argv)
+    home = args.home or Path.home() / ('.t3/codex-home' if args.t3 else '.codex')
+    try:
+        with (home / 'config.toml').open('rb') as source:
+            config = tomllib.load(source)
+        output = render(config)
+    except (OSError, ValueError, TypeError):
+        # TOML errors can quote source fragments on some Python versions. Neither
+        # their text nor file paths belong in an error intended to be safe to log.
+        print('codex-config-view: cannot read or parse config.toml', file=sys.stderr)
+        return 1
+    sys.stdout.write(output)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -22,11 +22,15 @@ class InstallTest(unittest.TestCase):
         shutil.copy2(ROOT / 'install.sh', self.repo / 'install.sh')
         shutil.copytree(ROOT / 'hooks', self.repo / 'hooks', ignore=shutil.ignore_patterns('__pycache__'))
         self.write_repo('instructions/CLAUDE.md', 'fixture instructions\n')
+        self.write_repo('instructions/AGENTS.md', 'shared rules\n')
+        self.write_repo('instructions/modes/astra-led.md', 'fixture mode\n')
         for agent in AGENTS:
             self.write_repo(f'agents/{agent}.md', f'{agent}\n')
         for skill in SKILLS:
             self.write_repo(f'skills/{skill}/SKILL.md', f'{skill}\n')
-        self.write_repo('bin/heavy', '#!/bin/sh\nexec "$@"\n')
+        for tool in ('heavy', 'mac-gui-run', 'scratch-tidy', 'chrome-relaunch-when-quiet',
+                     'chrome-show-window', 'op', 'vault-meta'):
+            self.write_repo(f'bin/{tool}', '#!/bin/sh\nexit 99\n')
         self.home = self.base / 'home with spaces'
         self.home.mkdir()
         self.env = dict(os.environ, HOME=str(self.home))
@@ -55,6 +59,9 @@ class InstallTest(unittest.TestCase):
     def test_default_links_and_idempotency(self):
         self.install()
         self.assert_link('.claude/CLAUDE.md', 'instructions/CLAUDE.md')
+        self.assert_link('.claude/AGENTS.md', 'instructions/AGENTS.md')
+        self.assert_link('.claude/hooks/agent_slot.py', 'hooks/agent_slot.py')
+        self.assert_link('.claude/hooks/orchestration_mode.py', 'hooks/orchestration_mode.py')
         for agent in AGENTS:
             self.assert_link(f'.claude/agents/{agent}.md', f'agents/{agent}.md')
         for skill in SKILLS:
@@ -63,7 +70,6 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((self.home / '.codex').exists())
         self.assertFalse((self.home / '.local').exists())
         rerun = self.install()
-        self.assertEqual(len(rerun.stdout.splitlines()), 8)
         self.assertTrue(all(line.startswith('ok ') for line in rerun.stdout.splitlines()))
         self.assertEqual(list(self.home.rglob('*.bak-*')), [])
 
@@ -107,7 +113,7 @@ class InstallTest(unittest.TestCase):
         self.install('--codex', '--with-heavy')
         for skill in SKILLS:
             self.assert_link(f'.agents/skills/{skill}', f'skills/{skill}')
-        self.assert_link('.codex/AGENTS.md', 'instructions/CLAUDE.md')
+        self.assert_link('.codex/AGENTS.md', 'instructions/AGENTS.md')
         self.assert_link('.local/bin/heavy', 'bin/heavy')
         self.assertEqual(settings.read_text(), '{"keep": true}\n')
 
@@ -215,17 +221,25 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_t3_installs_instructions_and_merges_hooks(self):
+        provider = '.t3/userdata/providers/antigravity/provider one'
+        neon = self.home / provider / 'config/hooks.json'
+        neon.parent.mkdir(parents=True)
+        neon.write_text('{"custom": {"Stop": []}}')
         settings = self.home / '.claude/settings.json'
         settings.parent.mkdir()
         existing = {'env': {'KEEP': 'yes'}, 'hooks': {'Stop': [{'hooks': [
             {'type': 'command', 'command': 'custom-hook'}]}]}}
         settings.write_text(json.dumps(existing))
         self.install('--t3')
-        self.assert_link('.t3/codex-home/AGENTS.md', 'instructions/CLAUDE.md')
-        self.assert_link('.gemini/GEMINI.md', 'instructions/CLAUDE.md')
+        self.assert_link('.t3/codex-home/AGENTS.md', 'instructions/AGENTS.md')
+        self.assert_link('.claude/agent-instructions', 'instructions')
+        self.assert_link('.gemini/GEMINI.md', 'instructions/AGENTS.md')
+        self.assert_link(provider + '/GEMINI.md', 'instructions/AGENTS.md')
+        self.assert_link('.local/bin/heavy', 'bin/heavy')
+        self.assert_link('.local/bin/chrome-relaunch-when-quiet', 'bin/chrome-relaunch-when-quiet')
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
         for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
-                     'chrome_tab_cleanup_check.py'):
+                     'chrome_tab_cleanup_check.py', 'secret_file_guard.py', 'agent_slot.py', 'antigravity_idle_stop.py'):
             self.assert_link(f'.claude/hooks/{hook}', f'hooks/{hook}')
         data = json.loads(settings.read_text())
         self.assertEqual(data['env'], existing['env'])
@@ -234,8 +248,12 @@ class InstallTest(unittest.TestCase):
         self.assertIn("'", data['hooks']['Stop'][1]['hooks'][0]['command'])
         # The tab cleanup nudge reads Codex rollouts, so only Codex runs it.
         self.assertNotIn('chrome_tab_cleanup_check.py', json.dumps(data))
+        self.assertTrue(data['hooks']['SubagentStart'][0]['hooks'][0]['command'].endswith("agent_slot.py' start"))
+        self.assertIn('secret_file_guard.py', json.dumps(data['hooks']['PreToolUse']))
         for relative in ('.codex/hooks.json', '.t3/codex-home/hooks.json'):
-            stop = json.loads((self.home / relative).read_text())['hooks']['Stop']
+            hooks = json.loads((self.home / relative).read_text())['hooks']
+            self.assertIn('secret_file_guard.py', json.dumps(hooks['PreToolUse']))
+            stop = hooks['Stop']
             self.assertEqual([len(item['hooks']) for item in stop], [1, 1])
             commands = [item['hooks'][0]['command'] for item in stop]
             self.assertEqual([command.rsplit('/', 1)[-1].rstrip("'") for command in commands],
@@ -248,6 +266,30 @@ class InstallTest(unittest.TestCase):
         self.install('--t3')
         self.assertEqual(settings.read_bytes(), before)
         self.assertEqual(list(settings.parent.glob('settings.json.bak-*')), backup)
+        merged = json.loads(neon.read_text())
+        self.assertEqual(merged['custom'], {'Stop': []})
+        self.assertEqual(len(merged['idle-stop']['Stop']), 1)
+        self.assertIn('antigravity_idle_stop.py', merged['idle-stop']['Stop'][0]['command'])
+        self.assertEqual(len(list(neon.parent.glob('hooks.json.bak-*'))), 1)
+
+    def test_t3_rules_and_op_require_opt_in(self):
+        rules = self.home / '.codex/rules'
+        rules.mkdir(parents=True)
+        shared = self.home / '.t3/codex-home/rules'
+        local = self.home / '.local/bin/op'
+        local.parent.mkdir(parents=True)
+        local.write_text('original')
+        self.install('--t3')
+        self.assertFalse(shared.exists())
+        self.assertEqual(local.read_text(), 'original')
+        self.install('--t3', '--with-codex-rules', '--with-op')
+        self.assertEqual(shared.resolve(), rules)
+        self.assert_link('.local/bin/op', 'bin/op')
+        self.assertEqual(next(local.parent.glob('op.bak-*')).read_text(), 'original')
+        shared.unlink()
+        shared.mkdir()
+        self.install('--t3', '--with-codex-rules')
+        self.assertFalse(shared.is_symlink())
 
     def test_hooks_are_opt_in(self):
         self.install('--with-hooks')

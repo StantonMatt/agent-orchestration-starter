@@ -1,224 +1,129 @@
 # Agent orchestration starter
 
-A starter trimmed from a real working setup for Claude Code, Codex CLI and T3 Code.
-Astra can take a feature from the first design through verification. Bring in
-specialists where they help and get an independent review before committing.
-Read the rules and adapt them before installing.
+A sanitized copy of a working agent setup for Claude Code, Codex and T3 Code on Linux and macOS. Both orchestration modes use the same shared rules, skills, hooks, launchers and review process. The main session's model selects the mode.
 
 ## Roles
 
-| Role | Codex + Claude (default) | Claude only | Codex only |
-|---|---|---|---|
-| Main session in T3 | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
-| Workers | `gpt-6.3-astra` at high | `claude-opus-5-5` at high | same |
-| Complex work and 3D builds | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
-| Performance and code reduction (optional, T3) | `gemini-4-neon` at xhigh | same | same |
-| Chrome | `gpt-6.1-terra` at medium with the Chrome plugin | `worker` with Claude in Chrome | same |
-| Scouts | `claude-haiku-5-5` at xhigh | same | `gpt-6.1-terra` at high |
-| Designer | `gpt-6.3-astra` at xhigh | `claude-opus-5-5` at xhigh | same |
-| Fable design on request | `claude-fable-5-2` at xhigh | same | unavailable |
-| Product review and 3D art direction | `claude-opus-5-5` at xhigh | same | `gpt-6.3-astra` at xhigh |
-| Advisors (all xhigh) | `claude-fable-5-2`, `claude-opus-5-5`, optional `gemini-4-neon` | same | optional `gemini-4-neon` |
-| Authoritative reviewer | `claude-opus-5-5` at high | same | `gpt-6.3-astra` at high |
-| Review tiebreak | `claude-fable-5-2` at high | same | `gpt-6.3-astra` at xhigh |
+- **[Opus-led and Neon-led sessions](instructions/CLAUDE.md#models)** use the default table. Opus owns the UI and general implementation, Sonnet handles standalone tests and mechanical changes, and Neon handles server work, audits and optimization in T3.
+- **[Astra-led sessions](instructions/modes/astra-led.md#models)** keep implementation, backend, tests, design and complex research with Astra. Neon handles measured optimization and code reduction. Claude supplies independent review, art direction and scouting when available.
 
-“Same” refers to the first setup. Choose the active setup near the top of
-[instructions/CLAUDE.md](instructions/CLAUDE.md). It governs which of Codex
-and Claude can run. Neon is an independent option when enabled in T3.
-Product and code reviews always use a fresh reviewer.
-The table recommends defaults for new work. Existing sessions keep their
-model and effort. The installer doesn't change your model selections.
-Codex's Persistent reasoning is opt-in for a single task. Children never inherit it.
+Each linked table lists every role, model and effort for Codex + Claude, Claude only and Codex only. The [shared instructions](instructions/AGENTS.md#t3-code) direct T3 orchestrators to load the applicable rules. Five reusable [agent definitions](agents/) serve multiple roles. Existing sessions keep their selected model and effort. Persistent reasoning requires explicit opt-in for each task.
 
-Outside T3, start Claude Code for the combined and Claude-only setups, or
-Codex CLI for Codex only. Install and authenticate the CLIs your setup uses.
-Confirm your plans support the models and efforts you select.
+## Install or upgrade
 
-## How a task flows
+Review the global instructions, especially account permissions, before installing. Keep this checkout in place. Use Bash, Python 3, Git and the CLIs for your providers. Browser helpers also need Node.js. Install and sign in to your own providers.
 
-1. Keep one owner for a feature, including the API, UI and tests. Get approval
-   for new designs before building.
-2. Delegate independent parts when parallel work saves time. Give optimization
-   work a baseline, target and checks for equivalent results.
-3. Verify the integrated change and walk real UI flows. Check delegated work
-   against its estimates before review.
-4. Run `review-fix-loop` with a fresh reviewer each round. Allow up to three
-   rounds, extending to five only for substantive findings on changes beyond
-   presentation alone.
-5. Commit approved changes when authorized. Let CI run the full suites and
-   merge only when checks are green and the user has authorized it.
+**Upgrading from the old starter?** Save your previous `Active setup` value before updating. Without a local dashboard or snapshot, set `ORCHESTRATION_MODE` to that value in the environment that launches T3 or your CLI, then restart it. For example, use `export ORCHESTRATION_MODE='Codex + Claude'` when both providers are available. You can also choose `Claude only` or `Codex only`. Keep this setting outside the checkout so future pulls preserve it.
 
-## Files
-
-- [instructions/CLAUDE.md](instructions/CLAUDE.md): global orchestration and working rules.
-- [agents/](agents/): the five role definitions and their model defaults.
-- [skills/delegate-work/](skills/delegate-work/SKILL.md): briefs, parallel work, verification and Codex children.
-- [T3 reference](skills/delegate-work/references/t3-code.md): delegated threads, workspaces, waits, browser tools and thread cleanup.
-- [compute_pool.py](skills/delegate-work/scripts/compute_pool.py): optional read-only Linux/macOS host telemetry.
-- [compute-pool.json](skills/delegate-work/config/compute-pool.json): role limits and an empty host list; add only your own authorized hosts.
-- [test_compute_pool.py](skills/delegate-work/tests/test_compute_pool.py): telemetry, limits and SSH fixtures without remote access.
-- [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md): authoritative review routes and tracked waits.
-- [Chrome reference](skills/delegate-work/references/chrome.md): startup, profiles, redaction and tab ownership.
-- [open_agent_chrome.py](skills/delegate-work/scripts/open_agent_chrome.py): open a named Chrome profile on Linux or macOS, once, and only inside the desktop session.
-- [agent-chrome.mjs](skills/delegate-work/scripts/agent-chrome.mjs): one-call Codex Chrome startup, plus tab, native-dialog, pointer-click, page-look, checkbox-CAPTCHA and end-of-turn cleanup helpers (`openAgentTab`, `clickWithDialog`, `clickLikeAPerson`, `lookAtPage`, `passHumanCheck`, `finishAgentChrome`).
-- [human-input.mjs](skills/delegate-work/scripts/human-input.mjs): human-like pacing, curved pointer paths, frame-relative placement and CAPTCHA frame detection for browser input.
-- [type-fill.mjs](skills/delegate-work/scripts/type-fill.mjs): types credentials and codes key by key, one character per box for split code fields, and refuses control characters.
-- [chrome-output.mjs](skills/delegate-work/scripts/chrome-output.mjs): redact browser text and data at the output boundary. Best-effort tidying of what agents print, not a security boundary: unusual formats can slip through.
-- [test_open_agent_chrome.py](skills/delegate-work/tests/test_open_agent_chrome.py): isolated profile-launcher checks.
-- [agent-chrome.test.mjs](skills/delegate-work/tests/agent-chrome.test.mjs): startup, profile selection, grouping, cleanup and human-check checks.
-- [chrome-output.test.mjs](skills/delegate-work/tests/chrome-output.test.mjs): redaction and runtime-wrapper checks.
-- [human-input.test.mjs](skills/delegate-work/tests/human-input.test.mjs) and [type-fill.test.mjs](skills/delegate-work/tests/type-fill.test.mjs): input pacing, pointer path and key-by-key typing checks.
-- [skills/review-fix-loop/](skills/review-fix-loop/SKILL.md): bounded review loop, reviewer routes and tree fingerprints.
-- [bin/heavy](bin/heavy): optional gate for finite resource-intensive commands.
-- [background_job_guard.py](hooks/background_job_guard.py): Claude Bash detachment check.
-- [orchestration_mode.py](hooks/orchestration_mode.py): configured setup at session start.
-- [signin_handoff_check.py](hooks/signin_handoff_check.py): optional sign-in handoff nudge.
-- [chrome_tab_cleanup_check.py](hooks/chrome_tab_cleanup_check.py): optional Codex Stop hook that reminds a Chrome worker to close its own tabs at the end of a turn.
-- [codex-hooks.json](hooks/codex-hooks.json): Codex hook registration template.
-- [install_hooks.py](hooks/install_hooks.py): preserve and merge client hook settings.
-- Hook regressions: [background jobs](hooks/tests/test_background_job_guard.py), [setup selection](hooks/tests/test_orchestration_mode.py), [sign-in handoffs](hooks/tests/test_signin_handoff_check.py), [Chrome tab cleanup](hooks/tests/test_chrome_tab_cleanup_check.py).
-- [install.sh](install.sh): symlink installer; [tests/](tests/test_install.py): isolated installer checks.
-- [test_model_table.py](tests/test_model_table.py): checks each `agents/*.md` default `model` and `effort` against the Roles table.
-- [LICENSE](LICENSE): MIT license for this repo.
-- [.gitignore](.gitignore): local generated files.
-
-## Install
-
-Requires Bash and Python 3, plus Claude Code for Claude only, Codex CLI for
-Codex only, or both for Codex + Claude. Linux and macOS are supported; the
-installer uses Bash 3.2-compatible syntax. Choose models available on your plan
-before use. Keep this checkout in place: installed files link back to it.
-
-```sh
-./install.sh --dry-run
-./install.sh --codex
-```
-
-Codex + Claude and Codex only use `./install.sh --codex`; Claude only can use
-`./install.sh`. The installer always links skills into `~/.claude/skills/`, agent definitions into
-`~/.claude/agents/`, and instructions into `~/.claude/CLAUDE.md`. Existing regular
-files or directories are renamed to `<path>.bak-<UTC stamp>` (with a counter on
-collision). Existing destination symlinks are replaced; their targets are untouched.
-Symlinked parent directories are refused. Correct links print `ok` on rerun.
-It checks all selected sources before writing. By default it does not edit
-`settings.json`; `--with-hooks` and `--t3` merge hook registrations as described below.
-Read any existing global instructions and merge rules you need before replacing them.
-
-Whole skill directories are linked, including their references, scripts and
-tests. Chrome helpers land in `~/.claude/skills/delegate-work/scripts/`, and
-also in `~/.agents/skills/delegate-work/scripts/` with `--codex`; no separate
-script installation is needed.
-
-Flags may be combined:
-
-- `--dry-run`: show planned changes without writing anything.
-- `--codex`: also link skills into `~/.agents/skills/` and instructions into
-  `~/.codex/AGENTS.md`. This does not install Claude's named agents into Codex.
-- `--with-hooks`: install and register the optional hooks.
-- `--t3` includes `--codex`, `--with-hooks`, T3’s default Codex-home instructions
-  and hooks, and Gemini instructions. Check any existing `~/.gemini/GEMINI.md`
-  before upgrading, even if you don’t use Neon.
-- `--with-heavy`: also link `bin/heavy` into `~/.local/bin/heavy`.
-
-Run installer checks with:
-
-```sh
-python3 -m unittest discover -s tests
-```
-
-Tests use a fixture repo and a throwaway home directory, not your configuration.
-
-## T3 Code
-
-Keep the main thread's selected model. Follow the host's instructions for
-native children. Use `delegate_task` for cross-provider work and separate
-checkouts. Choose supported provider instances, models and options from
-`orchestrator_capabilities`. Include each role's instructions in its brief.
-Children do their assignment themselves.
-
-Install the required CLIs and authenticate them, then clone this repo to a
-stable location, choose `Active setup` in `instructions/CLAUDE.md` and review
-existing global instructions before installing:
+From the checkout root for a new T3 install or after updating an older starter, run
 
 ```sh
 ./install.sh --t3 --dry-run
 ./install.sh --t3
+python3 ~/.claude/hooks/orchestration_mode.py --status
 ```
 
-This links instructions to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
-`~/.gemini/GEMINI.md` and `~/.t3/codex-home/AGENTS.md`, skills to `~/.claude/skills/` and
-`~/.agents/skills/`, role definitions to `~/.claude/agents/`, and hook scripts
-to `~/.claude/hooks/`. It merges registrations into `~/.claude/settings.json`,
-`~/.codex/hooks.json` and `~/.t3/codex-home/hooks.json`. If your T3 provider
-uses a custom Codex home, merge the same instructions and hook template into
-that home too; discover the provider's actual configuration rather than guessing.
-T3's Codex home also needs your Codex config and plugins before `@Chrome` works;
-see step 3 of [Chrome setup](#chrome-setup).
-Restart sessions to load the installed instructions and hooks. The installer
-does not install T3, subscriptions, browser integrations or credentials.
+Start a fresh session. To check the setup, ask the agent to report the main model, active provider state and every row in the applicable Models table, including fallback roles. If you used a custom T3 Codex home, merge the installed rules and hook registrations there too.
 
-Existing configuration keys and hooks are preserved; changed JSON files get
-byte-for-byte timestamped backups, and reruns add no duplicate registrations.
-Malformed JSON and configuration symlinks are refused before installation;
-merge those manually. Dry-run validates and describes changes without writing.
-The default non-T3 install is unchanged; `--with-hooks` enables hook wiring
-separately, with `--codex` adding the normal Codex home.
+- `--t3` includes `--codex --with-hooks --with-heavy`. It also installs the utilities and links shared rules into T3's Codex home, Gemini and existing T3 Antigravity homes. Rerun after adding a provider. Only use `--with-codex-rules` to opt into sharing local command rules with T3.
+- For standalone Claude, run `./install.sh --with-hooks --with-heavy`. Add `--codex` for Codex. Claude imports the same shared rules via `~/.claude/AGENTS.md`. Installed paths resolve back to the checkout even if it has a different name.
+- The installer backs up conflicting regular files and directories, replaces destination links without changing their targets, and merges hook registrations into existing JSON with backups. Review the dry run and preserve your own settings. Hook registration and trust are separate.
+- The optional `--with-op` installs a service-account shim and `vault-meta`. The optional `--with-kwin` configures KDE window placement. Supply monitor names via the script's `Monitors` setting. The installer does not schedule Chrome relaunch or scratch cleanup.
 
-The hooks are small checks, not a sandbox:
+## Local configuration
 
-- `background_job_guard.py` blocks recognized Claude Bash review/worker,
-  CI-watch and `heavy` commands detached with shell operators. Use tracked
-  Bash background jobs so completion wakes the session. It inspects command
-  text and cannot recognize every shell construction.
-- `orchestration_mode.py` reports the configured `Active setup` on Claude
-  session start (`--status` also works). It makes no network calls, probes no
-  accounts and does not infer quota or change setups.
-- `signin_handoff_check.py` gives one Stop-hook nudge for likely avoidable
-  website handoffs. It is disabled unless the session environment explicitly
-  sets `STARTER_SIGNIN_TOOLS=1` after authorized credential tools are connected.
-  It is a text heuristic, grants no permission and never fetches credentials.
-  Missing tools, ambiguous accounts and human-only challenges still need you.
-  It supports Claude and Codex hook payloads; client hook support must be enabled.
-- `chrome_tab_cleanup_check.py` is an optional Codex Stop hook: when a turn ran
-  Chrome code without a later `finishAgentChrome()` call, it gives one reminder
-  to close the worker's own tabs before ending. It is a text heuristic.
+Keep credentials and private configuration outside the repository. No personal account, host or approval is supplied here. Only use a connected service when authorized for the relevant account and action.
 
-Use `isolation: worktree` for a child's separate checkout; T3 prepares it from
-the parent's commit and excludes uncommitted edits. Keep shared work limited to
-explicit disjoint scopes. Async children wake the parent on completion; follow
-returned continuations rather than polling. Tracked CLI work uses the runtime's
-background wait when offered. In T3 use the local Claude CLI for Opus review
-or Codex CLI in Codex only. Each round requires a fresh read-only process and
-matching tree fingerprints. Advisory reviews cannot approve the loop.
+- **Provider availability.** The hook reads a fresh local router snapshot when `~/.local/state/router-orchestration/` exists. Otherwise it uses an explicit `ORCHESTRATION_MODE` or a legacy `Active setup` line in the installed Claude instructions, then the local dashboard at `http://127.0.0.1:8320/api/overview`. Set `ORCHESTRATION_MODE_URL` to use your own trusted endpoint. A missing or stale snapshot fails closed. With no dashboard, set `ORCHESTRATION_MODE` to `Codex + Claude`, `Claude only` or `Codex only` in the environment starting your agent. Never put credentials in a URL.
+- **Machines.** The compute pool starts empty. Use a local copy of [the role limits](config/compute-pool.json) and the [compute pool guide](skills/delegate-work/references/t3-code.md#compute-pool) with `--config` to add your own hosts. Monitor names, CI project rules, private previews, gateway and direct provider names are examples or local settings. For gateway discovery without an explicit active provider, set `CODEX_GATEWAY_HOST` to your exact host or `CODEX_GATEWAY_PORT` to override the CLIProxyAPI default of 8317.
+- **Chrome.** Set up the browser plugin and an authorized profile for Terra. See [Chrome setup](#chrome-setup), [dedicated Chrome](skills/agent-chrome/SKILL.md) and [Claude in Chrome](skills/claude-chrome/SKILL.md). The optional SMS helper expects a locally configured, paired `pneud`. Do not enable SMS forwarding without consent.
+- **Sign-in tools.** Set `STARTER_SIGNIN_TOOLS=1` only after authorizing and configuring the helpers. It enables the handoff and brief checks. It grants no access. Vault writes use the bundled shim with a restricted service account. The default vault is `Agents`. The local token file is `~/.config/op/agents-service-account.token`. Changing an existing password via CLI is disabled by default because it briefly exposes the password in process arguments. See [password changes](skills/delegate-work/references/chrome.md#saving-a-new-password) before opting in.
+- **Executor.** Gmail, WhatsApp and website login workflows require your own integrations. Set `EXECUTOR_ORG` and `EXECUTOR_LOGIN_APP` for vault login. Optionally specify `EXECUTOR_GOOGLE_ACCOUNT`, `EXECUTOR_URL` and `EXECUTOR_TOKEN_FILE`. Use a private mode-0600 token file. Gmail scheduling and staging commands referenced by the skill are optional external tools. Set `EXECUTOR_DIR` to your local Executor checkout for optional scripts and Docker Compose. Replace example email addresses with the exact authorized address.
+- **Email codes.** Set `EXECUTOR_ORG` and create a mode-0600 `~/.config/agents/email-code.json` with your Gmail app ID in `app`, an `accounts` map of authorized lowercase addresses to account IDs and optionally a `defaultAccount` from that map. The helper refuses unlisted accounts.
 
-Use available `pull_request_*` tools for PR operations and `ci_logs`/`ci_rerun`
-for checks. Link created, taken-over or pushed PRs with `link_pull_request`
-(`pull_request_create` links automatically). Only the orchestrator watches PRs.
-An ordinary watch covers pending checks or reviews. If you ask the agent to follow
-a PR through merge or closure, it keeps watching across updates and requests for decisions.
-It stops watching when its responsibility ends. Watching never authorizes
-merging. The conversation stays open unless you ask the agent to settle it.
+## Files
 
-For requested browser work, collaborative `preview_*` tools handle local apps
-and public pages; they do not inherit your Chrome logins. Real Chrome and
-existing tabs use the role table's Chrome worker and the Chrome reference,
-after the one-time [Chrome setup](#chrome-setup), including the Agent Use profile.
-Requested inline visuals use `html_preview` then `html_render`. Multi-host
-placement is optional: the bundled telemetry helper has an empty host list,
-configurable role limits and no account or machine provisioning. Keep private
-host configuration outside this public checkout with its `--config` option.
-See the T3 reference's compute-pool rules before enabling it. New top-level
-threads require an explicit request; ordinary delegated work stays in children.
-Track task-owned processes and tabs, preserve other sessions and clean up
-finished resources. Separate scheduled follow-ups from decisions the user needs to make.
+- [delegate-work](skills/delegate-work/SKILL.md) covers delegation, design approval, verification and the CLI launchers. The [Models table](instructions/CLAUDE.md#models) selects the model for each role.
+- `skills/agent-chrome/` runs Sonnet in a dedicated Chrome with gateway and vault support when Terra cannot connect or in Claude only mode.
+- `skills/claude-chrome/` uses the Claude extension when a new tab needs an existing Chrome login. It requires a separate direct Claude login.
+- `skills/review-fix-loop/` runs fresh independent code reviews with Opus, or Astra when every Claude account is out.
+- `skills/hill-climb/`: measured improvement loops for performance, UI and eval targets.
+- `skills/catch-up/`: a read-only "catch me up" on an existing thread, including what changed outside it.
+- `skills/my-writing-style/`: writing voice and email formatting rules.
+- `skills/gmail/`: Gmail access through Executor MCP and account rules.
+- `skills/whatsapp/`: personal WhatsApp access through Executor MCP and approval rules.
+- `skills/unslop/`: editing rules for removing formulaic prose.
+- `agents/advisor.md`: read-only diagnosis and second opinions.
+- `agents/designer.md` contains shared instructions for design, implementation, product review and 3D art direction.
+- `agents/scout.md`: read-only research, worker prep and mechanical checks.
+- `agents/worker.md` covers Opus implementation and research, with Sonnet for standalone tests and mechanical work.
+- `agents/reviewer.md`: read-only reviewer for the review loop's native route.
+- `instructions/CLAUDE.md`: global Claude Code instructions, and the orchestration rules for whichever model runs a thread's main session.
+- `instructions/AGENTS.md`: shared global agent instructions.
+- `hooks/agent_slot.py`: machine-wide agent admission and slot limits.
+- `hooks/orchestration_mode.py` reports which providers are available: Codex (for Terra Chrome) and Claude. Run `python3 ~/.claude/hooks/orchestration_mode.py --status` to recheck. The line guides new assignments without changing account settings or moving running work.
+- `hooks/secret_file_guard.py`: Claude Code and Codex PreToolUse guard against reading Codex gateway credential files; register for `Bash|Read|NotebookRead|Grep` with `python3 ~/.claude/hooks/secret_file_guard.py` and a 5-second timeout. The T3 installer merges this registration into both Codex homes.
+- `hooks/signin_handoff_check.py`: Claude Code and Codex Stop check that nudges agents to do website steps in the user's accounts through the Chrome worker; skips hook continuations and allows human-only sign-in steps. Its text heuristic can miss unusual phrasing.
+- `hooks/antigravity_idle_stop.py`: Antigravity (Neon) Stop hook that keeps a turn going while a command the agent started still runs, so a T3 child doesn't end at "waiting for …" with no report; up to 5 times per turn.
+- `hooks/tests/`: slot, priority, orchestration mode, credential guard, and website hand-off regression tests.
+- `bin/heavy`: limits concurrent heavy jobs based on slots, RAM, and memory pressure.
+- `bin/scratch-tidy`: daily backstop that deletes `~/.cache/agent-scratch` entries untouched for 14 days (by mtime and ctime), keeping anything with a `.keep` in, above or below it, named in a systemd unit or LaunchAgent, or in use by a live process; `--dry-run` lists what would go. Not scheduled: its first run deleted files a running service needed, so `install.sh` no longer installs its timer; run it only by hand with `--dry-run` until a redesign is approved.
+- `bin/op`: 1Password CLI shim that always runs `op` as the Agents service account (token from `~/.config/op/agents-service-account.token`, desktop app integration off), so agents never trigger the desktop app's Authorize prompt. It also applies to the user's own terminal `op`; run the real binary by path (`/usr/bin/op` on the desktop, `/opt/homebrew/bin/op` on the Mac) for personal-vault access. On the Mac, `~/.local/bin` must come first on `PATH` (see macOS below).
 
-Read the [T3 reference](skills/delegate-work/references/t3-code.md) for failure
-recovery and workspace rules, and [T3 review runtime](skills/review-fix-loop/references/t3-runtime.md)
-for review limits. Run the hook checks with:
+Claude Code discovers `delegate-work` under `~/.claude/skills/`. T3 Codex reads
+it directly from this checkout. The two links under `skills/sol-worker/` keep
+earlier script and reference paths working without registering a second skill.
 
-```sh
-python3 -m unittest discover -s hooks/tests
-```
+Codex hooks are enabled by default in CLI 0.171.0. In each Codex home, open
+`/hooks` and trust the credential guard and website hand-off check before relying on them; new or changed
+user hooks are skipped until trusted. Trusting writes a
+`[hooks.state."<codex home>/hooks.json:<event>:<group>:<index>"]` table with a
+`trusted_hash` to that home's `config.toml`.
+
+## Heavy jobs
+
+Before entering the queue, `heavy` refuses whole test suites covered by the
+repository's CI (exit 78). The JSON rules in `config/heavy-ci-covered.conf` name
+each repository, command prefix and CI evidence. The file is located relative
+to the resolved `bin/heavy`, so installed symlinks use the same policy. Git's
+common directory identifies the main repository across worktrees. Unknown or
+non-Git directories run normally; unreadable or malformed rules emit one warning
+and disable this check. `HEAVY_CI_COVERED_CONFIG` overrides the file for tests.
+
+Run focused tests locally, push, let CI run the suite, and merge when green.
+Explicit test files and `-t`, `--grep` or `--changed` selectors are allowed.
+Playwright permits at most two explicit spec files; three or more are refused.
+Reporter, worker and shard options do not count as narrowing. Common `env`,
+`pnpm`, `npx` and simple `bash -c` wrappers are inspected without executing them;
+dynamic shell code and arbitrary custom wrappers are outside this check.
+Baseline-generation commands such as `test:visual:update` remain allowed.
+Covered whole-crate Cargo tests are refused; a test-name filter, `--lib`,
+`--test <target>` or a test filter after `--` narrows the run. Type checks and
+builds remain allowed.
+
+For CI downtime, a specific CI failure reproduction, or a suite absent from CI,
+use `HEAVY_LOCAL_FULL="ci-down: <explanation>" heavy <command>`, `ci-repro:` or
+`no-ci:` followed by a non-empty explanation. Other values exit 78; a brief
+requiring a local run is not a valid reason. Accepted overrides append timestamp,
+cwd, argv and reason as one JSON line to
+`~/.cache/heavy-slots/local-full.log`. Audit-log errors do not block execution.
+Avoid secrets in the command or reason because this override records them.
+
+## macOS
+
+Install Homebrew Python 3, Codex and Claude CLIs and authenticate them. Put
+`/opt/homebrew/bin` and `~/.local/bin` on `PATH` (including non-login SSH shells),
+with `~/.local/bin` first so the `op` shim wins over Homebrew's `op`: prepend it
+at the end of both `~/.zshenv` and `~/.zprofile` (macOS's `path_helper` in
+`/etc/zprofile` moves `/opt/homebrew/bin` ahead in login shells), then use the install command above. The hooks
+and launchers also support Apple's Python 3.9; Homebrew Python is preferred.
+
+Admission checks use `memory_pressure -Q`'s free percentage (including
+reclaimable memory) times `sysctl hw.memsize`; `heavy` also waits on macOS
+warning/critical memory pressure. Linux still uses MemAvailable and PSI.
+CLI workers/reviews on macOS run unwrapped, without systemd memory limits,
+cgroup stall detection or verified subtree cleanup. Process-group cleanup is
+best effort and results keep `cleanup_guaranteed: false`.
 
 ## Chrome setup
 
@@ -283,7 +188,7 @@ anything:
 
 ```sh
 mkdir -p "$T3_CODEX_HOME"
-for name in plugins rules; do
+for name in plugins; do
   if [ -e "$T3_CODEX_HOME/$name" ] || [ -L "$T3_CODEX_HOME/$name" ]; then
     echo "exists, check by hand: $T3_CODEX_HOME/$name"
   elif [ -e "$HOME/.codex/$name" ]; then
@@ -325,67 +230,21 @@ The Codex startup helper opens the requested profile automatically when it
 is disconnected; if its runtime cannot spawn processes, run the opener in the shell.
 See the [Chrome quick start](skills/delegate-work/references/chrome.md), including
 custom profile names and the default Codex plugin path. The Codex helper needs
-Node.js and the Chrome plugin's `node_repl` tool; Claude only uses Claude in Chrome.
+Node.js and the Chrome plugin's `node_repl` tool; Claude-only sessions use the dedicated Chrome worker first.
 
-Run the Chrome helper checks with:
+## Tests
+
+Use Python 3.11 or later with pytest and Node.js 22 or later. Keep the Python directories separate because they contain modules with the same name. The browser tests use mocks or temporary profiles. Some require the pinned agent Chrome dependencies and an installed Chrome.
 
 ```sh
-python3 -m unittest discover -s skills/delegate-work/tests
-node --test skills/delegate-work/tests/*.test.mjs
+python3 tests/test_model_table.py
+python3 tests/test_install.py
+for suite in tests hooks/tests skills/*/tests; do
+  heavy python3 -m pytest -q "$suite" || exit 1
+done
+heavy node --test skills/*/tests/*.test.mjs
 ```
-
-## Website sign-ins
-
-Credential tools are optional and are not bundled. Explicitly connect a password
-manager or email tool for agent sign-ins if you want the browser worker to sign in itself;
-it may use them for signing in only, within your approval and the tool's rules.
-Otherwise it asks you to sign in. Passwords and codes go straight into forms,
-never chat, reports, briefs, files, commits or memory. Ambiguous accounts and
-tool refusals or failures stop the sign-in.
-
-Agents complete simple human checks on any page, such as a checkbox or
-press-and-hold, and never use CAPTCHA-solving services. Image, audio or puzzle
-challenges need you: they leave that tab open for you.
-For two-factor prompts, they check alternative methods and use only one you
-have authorized and equipped them to complete. For provider sign-ins, they use
-only the provider and account named by your saved login; they continue through
-a consent screen that asks only for basic sign-in info and stop for anything
-more. They accept updated terms-of-service dialogs (required agreement only,
-optional choices off) and reject non-essential cookies. Creating accounts, changing passwords or account settings, purchases,
-messages and posts still need your approval in chat. See the full
-[Website sign-ins rules](instructions/CLAUDE.md#website-sign-ins).
-
-## Adapt it
-
-Give your agent this prompt:
-
-> Read this repo, ask me which tools, models and subscriptions I have, choose
-> Codex + Claude, Claude only or Codex only, then adapt the role split and review loop.
-
-Start small: one worker, a read-only scout, and a fresh reviewer before commits.
-Add rules when real problems show up. Keep project-specific requirements in each
-project, and remove integrations you do not use.
-
-Change `model` and `effort` in [agents/](agents/) for Claude children and the
-[Codex role defaults](skills/delegate-work/references/codex-workers.md) for Codex children
-to fit your plans. Update the role table and instruction defaults to match;
-`tests/test_model_table.py` fails when an agent file and the table disagree.
-The Claude `designer` agent handles product reviews in the combined setup
-and both design and product review in Claude only. Use a fresh instance
-for the independent review. The Claude `advisor` defaults to Fable. Override
-its model for an Opus opinion.
-
-See [Codex children](skills/delegate-work/references/codex-workers.md) and
-[T3 delegation](skills/delegate-work/references/t3-code.md) for launches.
-Use [Opus review](skills/review-fix-loop/references/native-reviewer.md)
-with Claude available and [Astra review](skills/review-fix-loop/references/codex-reviewer.md)
-in Codex only. Installing `--codex` makes skills discoverable. It does not
-give Codex Claude Code's Agent tool.
-
-If installed, use `~/.local/bin/heavy <command> ...` for full suites, builds and
-whole-project type checks. Focused tests and development servers run directly.
-It is a command gate, not a sandbox; see [bin/heavy](bin/heavy) for its limits.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
