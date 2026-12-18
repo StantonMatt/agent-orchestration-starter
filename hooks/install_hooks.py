@@ -12,7 +12,7 @@ import tempfile
 import os
 
 
-def read_config(path, home):
+def read_config(path, home, section):
     parent = path.parent
     while True:
         if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
@@ -25,9 +25,9 @@ def read_config(path, home):
     if not path.exists():
         return {}
     data = json.loads(path.read_text())
-    if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
-        raise ValueError(f'Expected configuration object with hooks object: {path}')
-    for event, entries in data.get('hooks', {}).items():
+    if not isinstance(data, dict) or not isinstance(data.get(section, {}), dict):
+        raise ValueError(f'Expected configuration object with {section} object: {path}')
+    for event, entries in data.get(section, {}).items():
         if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
             raise ValueError(f'Expected hook entries for {event}: {path}')
     return data
@@ -37,9 +37,9 @@ def command(home, name):
     return 'python3 ' + shlex.quote(str(home / '.claude/hooks' / name))
 
 
-def merge(data, additions):
+def merge(data, section, additions):
     result = copy.deepcopy(data)
-    hooks = result.setdefault('hooks', {})
+    hooks = result.setdefault(section, {})
     for event, entries in additions.items():
         current = hooks.setdefault(event, [])
         for entry in entries:
@@ -49,8 +49,8 @@ def merge(data, additions):
 
 
 def planned_configs(home, repo, codex=False, t3=False):
-    def entry(name, matcher=None):
-        result = {'hooks': [{'type': 'command', 'command': command(home, name), 'timeout': 5}]}
+    def entry(name, matcher=None, args='', timeout=5):
+        result = {'hooks': [{'type': 'command', 'command': command(home, name) + args, 'timeout': timeout}]}
         if matcher is not None:
             result['matcher'] = matcher
         return result
@@ -58,24 +58,41 @@ def planned_configs(home, repo, codex=False, t3=False):
     # The template is also useful for manual installation. Resolve its home
     # shorthand here so hook commands work when HOME contains spaces.
     template = json.loads((repo / 'hooks/codex-hooks.json').read_text())
-    codex_hooks = copy.deepcopy(template['hooks'])
+    codex_hooks = template['hooks']
     for entries in codex_hooks.values():
         for item in entries:
             for hook in item['hooks']:
                 name = hook['command'].rsplit('/', 1)[-1]
                 hook['command'] = command(home, name)
-    configs = [(home / '.claude/settings.json', {
+    # Older installs registered each Stop command separately. Keep those entries
+    # identical on upgrade so neither hook runs twice.
+    codex_hooks['Stop'] = [{**item, 'hooks': [hook]}
+                           for item in codex_hooks['Stop'] for hook in item['hooks']]
+    configs = [(home / '.claude/settings.json', 'hooks', {
         'SessionStart': [entry('orchestration_mode.py')],
-        'PreToolUse': [entry('background_job_guard.py', 'Bash')],
+        'SubagentStart': [entry('agent_slot.py', args=' start', timeout=86400)],
+        'SubagentStop': [entry('agent_slot.py', args=' stop')],
+        'PreToolUse': [
+            entry('secret_file_guard.py', 'Bash|Read|NotebookRead|Grep'),
+            entry('background_job_guard.py', 'Bash'),
+            entry('brief_signin_guard.py', 'Agent|mcp__t3-code__delegate_task'),
+            entry('executor_call_guard.py', 'mcp__executor__execute|mcp__executor__call'),
+        ],
         'Stop': [entry('signin_handoff_check.py')],
     })]
     if codex:
-        configs.append((home / '.codex/hooks.json', codex_hooks))
+        configs.append((home / '.codex/hooks.json', 'hooks', codex_hooks))
     if t3:
-        configs.append((home / '.t3/codex-home/hooks.json', codex_hooks))
-    return [(path, original, merge(original, additions))
-            for path, additions in configs
-            for original in [read_config(path, home)]]
+        configs.append((home / '.t3/codex-home/hooks.json', 'hooks', codex_hooks))
+        idle = json.loads((repo / 'hooks/antigravity-hooks.json').read_text())['idle-stop']
+        for hook in idle['Stop']:
+            hook['command'] = command(home, 'antigravity_idle_stop.py')
+        for provider in (home / '.t3/userdata/providers/antigravity').glob('[!.]*'):
+            if provider.is_dir():
+                configs.append((provider / 'config/hooks.json', 'idle-stop', idle))
+    return [(path, original, merge(original, section, additions))
+            for path, section, additions in configs
+            for original in [read_config(path, home, section)]]
 
 
 def write_config(path, data):

@@ -1,24 +1,23 @@
-import { homedir } from 'node:os';
+import { homedir, platform, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { installChromeRedaction, redact } from './chrome-output.mjs';
 import { between, CHECK_TOKEN, checkFrameKind, hitsCheck, readPageFrames } from './human-input.mjs';
+import { installChromeRedaction, redact } from './chrome-output.mjs';
 import { pluginMouse } from './type-fill.mjs';
 
 const opener = fileURLToPath(new URL('./open_agent_chrome.py', import.meta.url));
-const MANUAL_OPEN = 'Chrome profile is not connected. Run python3 ~/.agents/skills/delegate-work/scripts/open_agent_chrome.py (with --name for a custom profile), then call startAgentChrome again.';
-const NOT_DESKTOP = 'Chrome is not running, and the opener will not start it outside the desktop session. Report that the user must open Chrome.';
+const MANUAL_OPEN = 'Chrome profile is not connected. Run python3 ~/.claude/skills/delegate-work/scripts/open_agent_chrome.py (with --name for a custom profile), then call startAgentChrome again.';
 const NO_CHROME = 'No Chrome extension appeared during discovery. The profile opener ran. Do not reopen the window. Report the connection failure to the orchestrator.';
 const SLOW_CONNECT = 'The requested Chrome profile did not connect in time. Another Chrome profile was visible. Call startAgentChrome again once, then report the failure.';
 const sessions = new Map();
 let activeSession;
-
-// Redacting output for helpers used without startAgentChrome's say.
-function defaultSay(...values) {
-  const output = values.map(value => redact(value));
-  const runtime = globalThis.nodeRepl;
-  return typeof runtime?.write === 'function' ? runtime.write(...output) : console.log(...output);
+function createPrinter(runtime) {
+  return (...values) => {
+    const output = values.map(value => redact(value));
+    return typeof runtime?.write === 'function' ? runtime.write(...output) : console.log(...output);
+  };
 }
+const defaultSay = (...values) => createPrinter(globalThis.nodeRepl)(...values);
 const defaultEmit = image => globalThis.nodeRepl?.emitImage?.(image);
 
 async function withTimeout(action, timeoutMs, message) {
@@ -31,25 +30,70 @@ async function withTimeout(action, timeoutMs, message) {
   } finally { clearTimeout(timer); }
 }
 
-// Records which tabs this kernel created, so finishAgentChrome closes only
-// those. Plugin proxies ignore method assignments; keep ownership outside them.
-export function registerAgentChrome(browser, { say, created = new Set(), sessionName, profile } = {}) {
+// The overnight relaunch (bin/chrome-relaunch-when-quiet) skips Chrome while a
+// session's marker is under 2 hours old, and writes `relaunching` while it
+// restarts. Best effort: marker trouble never blocks the worker, but is said once.
+export function createChromeMarks({ root = () => `${homedir()}/.cache/agent-chrome` } = {}) {
+  const fs = () => import('node:fs/promises');
+  const marker = name => {
+    let hash = 2166136261;
+    for (const ch of name) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0;
+    return `${root()}/terra-active/${name.replace(/[^\w.-]+/g, '_').slice(0, 60)}-${hash.toString(16)}`;
+  };
+  return {
+    async touch(name) {
+      try {
+        const { mkdir, writeFile } = await fs();
+        await mkdir(`${root()}/terra-active`, { recursive: true });
+        await writeFile(marker(name), `${new Date().toISOString()}\n`);
+        return true;
+      } catch { return false; }
+    },
+    async clear(names) {
+      if (!names.length) return;
+      try { const { rm } = await fs(); for (const name of names) await rm(marker(name), { force: true }); }
+      catch { /* best effort */ }
+    },
+    async relaunching() {
+      try { return Date.now() - (await (await fs()).stat(`${root()}/relaunching`)).mtimeMs < 600000; }
+      catch { return false; }
+    },
+  };
+}
+const chromeMarks = createChromeMarks();
+const RELAUNCH_WAIT_MS = 180000; // covers a relaunch's worst case (quit 60 s + start 45 s + margin)
+const UNMARKED = "Chrome in-use marker could not be written; the overnight relaunch can't see this task.";
+
+// Mark the session's Chrome in use, then wait out a relaunch in progress.
+async function markInUse(session, marks, wait, now, waitMs) {
+  if (session.sessionName && !await marks.touch(session.sessionName) && !session.unmarkedSaid) {
+    session.unmarkedSaid = true;
+    try { session.say(UNMARKED); } catch { /* best effort reporting */ }
+  }
+  for (const until = now() + waitMs; now() < until && await marks.relaunching();) await wait(1000);
+}
+
+// Plugin proxies ignore method assignments. Keep ownership outside the proxy.
+export function registerAgentChrome(browser, { say = defaultSay, created = new Set(), sessionName, profile } = {}) {
   const key = browser.browserId ?? browser;
-  if (!sessions.has(key)) sessions.set(key, { browser, created, say: say ?? defaultSay });
+  if (!sessions.has(key)) sessions.set(key, { browser, created, say });
   const session = sessions.get(key);
   session.browser = browser;
-  if (say) session.say = say;
+  session.say = say;
   if (profile !== undefined) session.shared = profile === 'Agent Use';
   if (sessionName !== undefined) session.sessionName = sessionName;
+  if (sessionName) void chromeMarks.touch(sessionName); // the manual path marks Chrome in use too
   activeSession = session;
   return browser;
 }
 
 export function createAgentTabOpener({ getSession = browser => browser ? sessions.get(browser.browserId ?? browser) : activeSession,
-  timeoutMs = 10000 } = {}) {
+  timeoutMs = 10000, marks = chromeMarks, wait = delay, now = () => performance.now(),
+  relaunchWaitMs = RELAUNCH_WAIT_MS } = {}) {
   return async function openAgentTab(url, { browser } = {}) {
     const session = getSession(browser);
     if (!session) throw new Error('Start or register Agent Chrome before opening a tab.');
+    await markInUse(session, marks, wait, now, relaunchWaitMs);
     const selected = browser ?? session.browser;
     const tab = await withTimeout(() => selected.tabs.new(), timeoutMs, 'Chrome tab creation timed out.');
     session.created.add(tab.id); // Record before grouping/navigation can fail.
@@ -59,15 +103,18 @@ export function createAgentTabOpener({ getSession = browser => browser ? session
   };
 }
 
-// A click that opens alert/confirm/prompt/beforeunload hangs unless the dialog
-// is handled while the click is still pending, so this polls for dialogs while
-// the action runs. Confirms and prompts need an explicit choice.
+// Tabs a dialog clicker is watching: a nested click (clickLikeAPerson inside
+// clickWithDialog) leaves its dialogs to the outer one and its options.
+const watchedTabs = new WeakSet();
+
 export function createDialogClicker({ wait = delay, say = defaultSay } = {}) {
   return async function clickWithDialog(tab, action, { confirm, prompt, timeoutMs = 10000 } = {}) {
     if (confirm !== undefined && !['accept', 'dismiss'].includes(confirm))
       throw new Error('confirm must be accept or dismiss.');
     if (prompt !== undefined && typeof prompt !== 'string') throw new Error('prompt must be a string.');
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Provide a positive timeoutMs.');
+    if (watchedTabs.has(tab)) { await action(); return { dialog: null }; }
+    watchedTabs.add(tab);
     let stopped = false;
     const pending = Promise.resolve().then(action).then(
       () => ({ done: true }), error => ({ failed: true, error }));
@@ -113,9 +160,9 @@ export function createDialogClicker({ wait = delay, say = defaultSay } = {}) {
           if (next.done) return completed();
         }
       }, timeoutMs, 'Chrome action/dialog timed out; inspect the tab before retrying.');
-      say(result);
+      if (result.dialog) say(result);
       return result;
-    } finally { stopped = true; }
+    } finally { stopped = true; watchedTabs.delete(tab); }
   };
 }
 
@@ -130,11 +177,7 @@ function sharedWindow(rows) {
   }, undefined);
 }
 
-// Closing a window's last tab closes the window, and with the profile's last
-// window the extension (and with Chrome's last window, Chrome). Such a tab is
-// left on about:blank instead; unknown window state counts as last. A tab left
-// on an unsolved human check is a handoff: kept and shown, never closed unseen.
-export function createAgentChromeFinisher({ getSessions = () => sessions.values(), timeoutMs = 1000, emit = defaultEmit } = {}) {
+export function createAgentChromeFinisher({ getSessions = () => sessions.values(), timeoutMs = 1000, marks = chromeMarks, emit = defaultEmit } = {}) {
   const call = action => withTimeout(action, timeoutMs, 'Chrome cleanup call timed out.');
   const mustKeepWindow = async (browser, info, shared) => {
     try {
@@ -148,13 +191,14 @@ export function createAgentChromeFinisher({ getSessions = () => sessions.values(
       return !shared || (sharedWindow(rows) ?? row.windowId) === row.windowId;
     } catch { return true; }
   };
-  return async function finishAgentChrome({ keep = [], close = [], image = true } = {}) {
+  return async function finishAgentChrome({ keep = [], close = [] } = {}) {
     const ids = tabs => new Set(tabs.map(tab => typeof tab === 'string' ? tab : tab.id));
     const keepIds = ids(keep), closeIds = ids(close);
     const counts = { closed: 0, kept: 0, failed: 0 };
-    const reporters = new Set();
-    for (const { browser, created, say, shared } of getSessions()) {
+    const reporters = new Set(), names = [];
+    for (const { browser, created, say, sessionName, shared } of getSessions()) {
       reporters.add(say);
+      if (sessionName) names.push(sessionName);
       if (!created.size && !keepIds.size && !closeIds.size) continue;
       let tabs;
       try { tabs = await call(() => browser.tabs.list()); }
@@ -164,6 +208,8 @@ export function createAgentChromeFinisher({ getSessions = () => sessions.values(
         if (!created.has(info.id) && !keepIds.has(info.id) && !closeIds.has(info.id)) continue;
         try {
           const tab = await call(() => browser.tabs.get(info.id));
+          // A tab left on an unsolved human check is a handoff, never closed
+          // unseen (RES, 2026-12-13): only a person may solve the challenge.
           const check = keepIds.has(info.id) || closeIds.has(info.id) ? null
             : await call(() => unsolvedCheck(tab)).catch(() => null);
           if (keepIds.has(info.id) || check) {
@@ -173,13 +219,18 @@ export function createAgentChromeFinisher({ getSessions = () => sessions.values(
               counts.humanCheck = (counts.humanCheck ?? 0) + 1;
               say(`Tab ${info.id} ("${info.title}", ${info.url}) shows an unsolved ${check} human check, so it stays open as a handoff. If the task no longer needs this page, finishAgentChrome({ close: [tab] }) closes it. Otherwise try passHumanCheck(tab), and if it isn't passed, report this tab's ID, title and URL to the parent.`);
             }
-            if (image) await showTab(tab, emit); // what the report hands over
+            await showTab(tab, emit); // what the report hands over
           } else if (await mustKeepWindow(browser, info, shared)) {
             await call(() => tab.goto('about:blank'));
             counts.blanked = (counts.blanked ?? 0) + 1;
             created.delete(info.id);
           } else {
-            await call(() => tab.close());
+            // A dialog can block the plugin's close (a banking site); Chrome's
+            // own tabs.remove still closes the tab.
+            await call(() => tab.close()).catch(async () => {
+              const management = await call(() => browser.capabilities.get('management'));
+              await call(() => management.tabs.remove(chromeTabId(info)));
+            });
             counts.closed++;
             created.delete(info.id);
           }
@@ -190,6 +241,8 @@ export function createAgentChromeFinisher({ getSessions = () => sessions.values(
         }
       }
     }
+    // A kept tab means the worker is mid-task: Chrome stays marked in use.
+    if (!keepIds.size && !counts.humanCheck) await marks.clear(names);
     for (const say of reporters) say(counts);
     return counts;
   };
@@ -206,16 +259,16 @@ function chromeTabId(info) {
 /*
  * A click like a person's: the mouse moves along a short curve onto a random
  * spot in the element, rests 60-180 ms, then clicks. For sign-in and submit
- * buttons, and every click on bank, government and payment sites, where
- * bot-detection sensors score pointer movement. Targets: a tab.playwright
- * locator, or an AX index (number or { ax }). The plugin gives AX elements no
- * coordinates, and tabs without tab.cua no mouse, so those click without the
- * move. When the page still looks the same 1.5 s later, it shows a screenshot
- * (image: false skips it) and says so, so the worker looks before clicking
- * again. Returns { moved }, plus changed: false then.
+ * buttons, and every click on bank, government and payment sites. Targets: a
+ * tab.playwright locator, or an AX index (number or { ax }). The plugin gives
+ * AX elements no coordinates, so those click without the move. The click runs
+ * under clickWithDialog with the given dialog options. When the page still
+ * looks the same 1.5 s later, it shows a screenshot and says so: a second
+ * blind click on RES's "Solicitar" (2026-12-13) only hit a blocked download.
+ * Returns { moved, dialog }, plus changed: false then.
  */
 export function createPersonClicker({ mouse = pluginMouse, sleep = ms => delay(ms), random = Math.random,
-  say = defaultSay, emit = defaultEmit } = {}) {
+  withDialogs = createDialogClicker(), say = defaultSay, emit = defaultEmit } = {}) {
   const settled = async (tab, target, before) => {
     for (let waited = 0; waited < UNCHANGED_MS; waited += 250) {
       await sleep(250);
@@ -225,7 +278,8 @@ export function createPersonClicker({ mouse = pluginMouse, sleep = ms => delay(m
     }
     return false;
   };
-  return async function clickLikeAPerson(tab, target, { image = true } = {}) {
+  return async function clickLikeAPerson(tab, target, dialogOptions) {
+    const options = { timeoutMs: 30000, ...dialogOptions };
     const index = typeof target === 'number' ? target : target?.ax;
     let click, moved = false;
     if (Number.isSafeInteger(index) && index >= 0) {
@@ -238,18 +292,17 @@ export function createPersonClicker({ mouse = pluginMouse, sleep = ms => delay(m
       click = () => target.click();
     }
     const before = await pageState(tab, target);
-    await click();
-    const result = { moved };
+    const result = { moved, ...await withDialogs(tab, click, options) };
     if (before !== null && !await settled(tab, target, before)) {
       say(UNCHANGED);
-      if (image) await showTab(tab, emit);
+      await showTab(tab, emit);
       result.changed = false;
     }
     return result;
   };
 }
 const UNCHANGED_MS = 1500;
-const UNCHANGED = "The page looks the same 1.5 s after this click; read the screenshot before acting again. Never repeat a submit, payment or generate click blindly (Judgment); a download that left the page unchanged needs its wait armed (Downloads). Chrome's own windows, such as its passkey window, block the page but never show in the screenshot (Signing in).";
+const UNCHANGED = "The page looks the same 1.5 s after this click; read the screenshot before acting again. Never repeat a submit, payment or generate click blindly (Judgment); a download that left the page unchanged needs its wait armed (Downloads). Chrome's own windows, such as its passkey window, block the page but never show in the screenshot (Two-factor and human checks).";
 
 // Runs in the top frame: what a click usually changes, as one string.
 function readPageState() {
@@ -258,9 +311,9 @@ function readPageState() {
   return [location.href, document.getElementsByTagName('*').length, (document.body?.innerText ?? '').length, count(':checked'),
     count('[aria-expanded="true"]'), count('[aria-checked="true"]'), count('[aria-selected="true"]')].join('|');
 }
-// null when the page can't be read in time, as while it navigates: that counts
-// as a change. A locator's own frame is read too: a click inside a cross-origin
-// iframe changes only that frame, which the top frame can't see.
+// null when the page can't be read in time, as while it navigates: that counts as a change.
+// A locator's own frame is read too: a click inside a cross-origin iframe (one bank's
+// movements menu) changes only that frame, which the top frame can't see.
 async function pageState(tab, target) {
   const read = fn => withTimeout(fn, 1000, 'page read').catch(() => null);
   if (typeof tab?.playwright?.evaluate !== 'function') return null;
@@ -364,8 +417,8 @@ export function createHumanChecker({ say = defaultSay, emit = defaultEmit, mouse
     }
     if (page.passed(kind)) return done('passed', kind);
     let { box } = page.check;
-    // Extension tabs may have no tab.cua: click the checkbox element through
-    // its frame, which also scrolls it into view.
+    // Extension tabs (Agent Use) have no tab.cua (plugin 26.1209): click the
+    // checkbox element through its frame, which also scrolls it into view.
     const pointer = typeof tab.cua?.click === 'function';
     if (!pointer && !CHECKBOX_IN_FRAME[kind]) return done('failed', kind, `This browser can't click inside a Turnstile widget. ${HANDOFF}`);
     if (pointer && !fullyOnScreen(box, page.viewport)) {
@@ -407,15 +460,25 @@ export const clickWithDialog = createDialogClicker();
 export const finishAgentChrome = createAgentChromeFinisher();
 export const openAgentTab = createAgentTabOpener();
 
+// Codex's node_repl may pass no HOME, PATH or XDG_RUNTIME_DIR to children
+// (sms-code.mjs hit the same); the opener and Chrome need them.
+export function openerEnv(base = globalThis.nodeRepl?.env ?? globalThis.process?.env ?? {}, os = platform()) {
+  const env = { ...base };
+  env.HOME ||= homedir();
+  env.PATH ||= os === 'darwin' ? '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin' : '/usr/local/bin:/usr/bin:/bin';
+  if (os === 'linux') env.XDG_RUNTIME_DIR ||= `/run/user/${userInfo().uid}`;
+  return env;
+}
+
 async function openProfile(profile) {
   try {
     // Dynamic import: some node_repl runtimes forbid child_process. No shell,
     // and no subprocess output/errors cross the public boundary.
     const { execFile } = await import('node:child_process');
     await new Promise((resolve, reject) => execFile('python3', [opener, '--name', profile],
-      { timeout: 10000, maxBuffer: 16384 }, error => error ? reject(error) : resolve()));
-  } catch (error) {
-    throw new Error(error?.code === 3 ? NOT_DESKTOP : MANUAL_OPEN);
+      { timeout: 10000, maxBuffer: 16384, env: openerEnv() }, error => error ? reject(error) : resolve()));
+  } catch {
+    throw new Error(MANUAL_OPEN);
   }
 }
 
@@ -428,7 +491,6 @@ async function groupNewTab(browser, tab, { sessionName, say, shared }, timeoutMs
     const rows = await call(() => management.tabs.query(shared ? { windowType: 'normal' } : {}));
     let row = rows.find(row => row.id === id);
     if (!row || row.url !== info.url || row.title !== info.title) throw new Error('Tab identity changed');
-    // Share the Agent Use window: move a tab that opened elsewhere into it.
     const windowId = shared ? sharedWindow(rows) : undefined;
     if (windowId !== undefined && Number.isSafeInteger(row.windowId) && row.windowId !== windowId) {
       await call(() => management.tabs.move(id, { windowId, index: -1 }));
@@ -449,18 +511,29 @@ async function groupNewTab(browser, tab, { sessionName, say, shared }, timeoutMs
 // a process. The normal entrypoint below always uses the real runtime.
 export function createAgentChromeStarter({ runtime = () => globalThis.nodeRepl,
   loadRuntime = () => import(`${homedir()}/.codex/plugins/cache/openai-bundled/chrome/latest/scripts/browser-client.mjs`),
-  open = openProfile, wait = delay, now = () => performance.now(), pollTimeoutMs = 30000 } = {}) {
+  open = openProfile, wait = delay, now = () => performance.now(), pollTimeoutMs = 30000,
+  marks = chromeMarks, relaunchWaitMs = RELAUNCH_WAIT_MS } = {}) {
   return async function startAgentChrome({ url, sessionName, profile = 'Agent Use', log } = {}) {
     if (typeof sessionName !== 'string' || !sessionName.trim() || typeof profile !== 'string' || !profile.trim())
       throw new Error('Provide a sessionName and a Chrome profile name.');
+    // Chrome may be restarting overnight: wait for it rather than fail. Any
+    // marker warning goes to this call's printer, before the session exists.
+    const pending = { sessionName, say: createPrinter(log ? { write: log } : runtime()) };
+    await markInUse(pending, marks, wait, now, relaunchWaitMs);
     const timings = {};
     const started = now();
+    let registered = false;
     const phase = async (name, action) => {
       const before = now();
-      try { return await action(); } finally { timings[name] = Math.max(0, now() - before); }
+      try { return await action(); } catch (error) {
+        // A start refused before registering (say, an outdated Chrome) leaves no marker to block a relaunch.
+        if (!registered && ![...sessions.values()].some(s => s.sessionName === sessionName)) await marks.clear([sessionName]);
+        throw error;
+      } finally { timings[name] = Math.max(0, now() - before); }
     };
-    const output = await phase('redaction', () => installChromeRedaction(runtime()));
-    const say = log ? (...values) => log(...values.map(value => redact(value))) : output.say;
+    const repl = runtime();
+    const nodeRepl = repl && installChromeRedaction(repl).nodeRepl;
+    const say = createPrinter(log ? { write: log } : repl);
     const agent = await phase('runtime', async () => (await loadRuntime()).setupBrowserRuntime());
     let sawChrome = false;
     const findProfile = async () => {
@@ -473,7 +546,7 @@ export function createAgentChromeStarter({ runtime = () => globalThis.nodeRepl,
     timings.connect = 0;
     if (!info) {
       await phase('openProfile', async () => {
-        try { await open(profile); } catch (error) { throw new Error(error?.message === NOT_DESKTOP ? NOT_DESKTOP : MANUAL_OPEN); }
+        try { await open(profile); } catch { throw new Error(MANUAL_OPEN); }
       });
       info = await phase('connect', async () => {
         const deadline = now() + pollTimeoutMs;
@@ -488,14 +561,16 @@ export function createAgentChromeStarter({ runtime = () => globalThis.nodeRepl,
       });
     }
     const browser = registerAgentChrome(await phase('browser', () => agent.browsers.get(info.id)), { say, sessionName, profile });
+    registered = true;
     const session = activeSession;
+    session.unmarkedSaid ||= pending.unmarkedSaid;
     await phase('session', () => browser.nameSession(sessionName));
     const tab = await phase('tab', () => browser.tabs.new());
-    session.created.add(tab.id); // Record before grouping/navigation can fail.
+    session.created.add(tab.id);
     await phase('group', () => groupNewTab(browser, tab, session));
     await phase('navigate', async () => { if (url !== undefined) await tab.goto(url); });
     timings.total = Math.max(0, now() - started);
-    return { agent, browser, tab, say, redact, timings, nodeRepl: output.nodeRepl };
+    return { agent, browser, tab, say, redact, timings, nodeRepl };
   };
 }
 

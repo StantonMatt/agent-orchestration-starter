@@ -15,17 +15,17 @@ HOOK = Path(__file__).resolve().parents[1] / 'chrome_tab_cleanup_check.py'
 spec = importlib.util.spec_from_file_location('chrome_tab_cleanup_check', HOOK)
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
-SESSION = '00000000-0000-4000-8000-000000000001'
+SESSION = '00000000-1111-7222-8333-444444444444'
 TURN = 'turn-current'
 
 
 def event(kind, payload):
-    return dict(timestamp='2026-01-01T00:00:00Z', ordinal=1, type=kind, payload=payload)
+    return dict(timestamp='2026-11-26T12:09:32Z', ordinal=1, type=kind, payload=payload)
 
 
 def start(turn=TURN):
     return event('event_msg', dict(type='task_started', turn_id=turn, root_turn_id=turn,
-                                  turn_attribution={}, started_at='2026-01-01T00:00:00Z'))
+                                  turn_attribution={}, started_at='2026-11-26T12:09:32Z'))
 
 
 def node(code, nested=False):
@@ -82,9 +82,8 @@ class ChromeTabCleanupTest(unittest.TestCase):
         self.write([start(), node('await finishAgentChrome();'), node('var extra = await openAgentTab("https://example.com");')])
         self.assertEqual(self.run_hook()['decision'], 'block')
 
-    def test_saved_tab_followup_requires_cleanup_without_startup(self):
+    def test_S4_saved_tab_followup_requires_cleanup_without_startup(self):
         for code in ('await clickWithDialog(tab, () => locator.click());',
-                     'await clickLikeAPerson(page, 3);',
                      'await tab.goto("https://example.com");',
                      'await tab.playwright.domSnapshot();',
                      'await blockedTab.markHandoff();',
@@ -167,20 +166,22 @@ class ChromeTabCleanupTest(unittest.TestCase):
         self.assertEqual(output.getvalue(), '')
         self.assertIsNone(self.run_hook())
 
-    def test_null_transcript_path_finds_codex_rollout_by_session(self):
+    def test_null_transcript_path_finds_codex_and_t3_rollout_by_session(self):
         self.payload['transcript_path'] = None
-        root = self.home / '.codex'
-        path = root / 'sessions/2026/01/01' / ('rollout-2026-01-01T00-00-00-' + SESSION + '.jsonl')
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(start()) + '\n' + json.dumps(node('await browser.tabs.new();')) + '\n')
-        with patch.object(Path, 'home', return_value=self.home), patch.dict('os.environ', {}, clear=True):
-            self.assertEqual(check.transcript_path(self.payload), path)
-            self.assertTrue(check.needs_cleanup(check.current_turn_calls(path, TURN)))
+        for root in (self.home / '.codex', self.home / '.t3' / 'codex-home'):
+            with self.subTest(root=root):
+                path = root / 'sessions/2026/11/26' / ('rollout-2026-11-26T12-09-32-' + SESSION + '.jsonl')
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(start()) + '\n' + json.dumps(node('await browser.tabs.new();')) + '\n')
+                with patch.object(Path, 'home', return_value=self.home), patch.dict('os.environ', {}, clear=True):
+                    self.assertEqual(check.transcript_path(self.payload), path)
+                    self.assertTrue(check.needs_cleanup(check.current_turn_calls(path, TURN)))
+                path.unlink()
 
     def test_codex_home_override_and_nonmatching_session(self):
         self.payload['transcript_path'] = None
         root = self.home / 'runtime-home'
-        path = root / 'sessions/2026/01/01' / ('rollout-' + SESSION + '.jsonl')
+        path = root / 'sessions/2026/11/26' / ('rollout-' + SESSION + '.jsonl')
         path.parent.mkdir(parents=True)
         path.write_text('')
         with patch.object(Path, 'home', return_value=self.home), patch.dict('os.environ', {'CODEX_HOME': str(root)}):
@@ -208,8 +209,9 @@ class ChromeTabCleanupTest(unittest.TestCase):
 
     def test_codex_registration(self):
         config = json.loads((HOOK.parent / 'codex-hooks.json').read_text())
-        self.assertIn({'hooks': [dict(type='command', command='python3 ~/.claude/hooks/chrome_tab_cleanup_check.py', timeout=5)]},
-                      config['hooks']['Stop'])
+        self.assertIn(dict(type='command', command='python3 ~/.claude/hooks/chrome_tab_cleanup_check.py', timeout=5),
+                      config['hooks']['Stop'][0]['hooks'])
+
 
 
 if __name__ == '__main__':

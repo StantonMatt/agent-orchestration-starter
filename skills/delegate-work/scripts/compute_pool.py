@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Read-only Linux/macOS compute-pool telemetry; JSON by default, --table for people.
+"""Linux/macOS compute-pool telemetry; JSON by default, --table for people.
 
 Config lives beside the repo's other config (resolved through installed symlinks).
 Unknown hosts can be measured with --ssh but cannot receive work until configured.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor as ThreadPool
+from concurrent.futures import ThreadPoolExecutor
+import ipaddress
 import json
 import math
 import os
@@ -15,8 +16,59 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
+import tempfile
 
 GIB = 1024 ** 3
+
+
+def location_mode_path():
+    return Path.home() / '.config/agents/compute-pool-location'
+
+
+def read_location_mode():
+    path = location_mode_path()
+    result = {'location_mode': 'unknown', 'location_mode_source': str(path)}
+    try:
+        with path.open(encoding='utf-8') as stream:
+            mode = stream.read(64)
+        if len(mode) == 64:
+            raise ValueError('location override exceeds 63 characters')
+        mode = mode.strip()
+        if mode not in ('home', 'travel'):
+            raise ValueError('expected one word: home or travel')
+        result['location_mode'] = mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            result['location_mode_error'] = 'location override is a dangling symlink'
+        else:
+            result.update(location_mode='auto', location_mode_source='default ({} absent)'.format(path))
+    except (OSError, ValueError) as exc:
+        result['location_mode_error'] = 'cannot read location override: {}'.format(exc)
+    return result
+
+
+def write_location_mode(mode):
+    path = location_mode_path()
+    if mode == 'auto':
+        path.unlink(missing_ok=True)
+    else:
+        if mode not in ('home', 'travel'):
+            raise ValueError('invalid location mode')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                             prefix='.' + path.name + '.', delete=False) as stream:
+                temp = stream.name
+                stream.write(mode + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+        finally:
+            if temp and os.path.exists(temp):
+                os.unlink(temp)
+    return read_location_mode()
 
 
 def parse_linux_memory(text):
@@ -64,10 +116,56 @@ def command(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=3).stdout
 
 
+def normalize_mac(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5}', value):
+        return None
+    octets = [int(part, 16) for part in value.split(':')]
+    if not any(octets) or octets[0] & 1 or octets == [2, 0, 0, 0, 0, 0]:
+        return None
+    return ':'.join('{:02x}'.format(part) for part in octets)
+
+
+def measure_network(system):
+    if system == 'Linux':
+        ip = shutil.which('ip') or '/usr/sbin/ip'
+        routes = json.loads(command(ip, '-j', '-4', 'route', 'show', 'default'))
+        routes = [route for route in routes if route.get('gateway') and route.get('dev')]
+        # Ambiguous routes fail closed rather than guessing which LAN is home.
+        if len(routes) != 1:
+            raise ValueError('missing or ambiguous default gateway')
+        gateway, interface = routes[0]['gateway'], routes[0]['dev']
+        neighbors = json.loads(command(ip, '-j', 'neigh', 'show', 'to', gateway, 'dev', interface))
+        mac = next((item.get('lladdr') for item in neighbors if item.get('dst') == gateway), None)
+        links = json.loads(command(ip, '-j', 'link', 'show'))
+        interfaces = [item.get('address') for item in links if 'UP' in item.get('flags', [])
+                      and (item.get('ifname') == interface
+                           or Path('/sys/class/net', item['ifname'], 'device').exists())]
+    elif system == 'Darwin':
+        route = command('/sbin/route', '-n', 'get', 'default')
+        gateway = re.search(r'^\s*gateway:\s*(\S+)', route, re.M)[1]
+        interface = re.search(r'^\s*interface:\s*(\S+)', route, re.M)[1]
+        # macOS hides ARP entries from Python descendants on some installations.
+        # The CLI/SSH shell captures them before Python starts; an empty capture fails closed.
+        arp = os.environ.get('COMPUTE_POOL_ARP')
+        if arp is None:
+            arp = command('/usr/sbin/arp', '-an')
+        match = re.search(r'\(' + re.escape(gateway) + r'\) at (\S+) on '
+                          + re.escape(interface) + r'(?:\s|$)', arp)
+        mac = match[1] if match else None
+        interfaces = re.findall(r'^\s*ether\s+(\S+)', command('/sbin/ifconfig'), re.M)
+    else:
+        raise ValueError('unsupported network OS')
+    ipaddress.IPv4Address(gateway)
+    return {'gateway_ip': gateway, 'gateway_mac': normalize_mac(mac), 'interface': interface,
+            'interface_macs': sorted({value for item in interfaces
+                                      if (value := normalize_mac(item))})}
+
+
 def measure_host():
     system = platform.system()
     result = {'hostname': socket.gethostname(), 'system': system,
               'on_ac_power': None, 'user_idle_seconds': None, 'personal_reading_errors': []}
+    result.update(read_location_mode())
     if system == 'Linux':
         result.update(parse_linux_memory(Path('/proc/meminfo').read_text()))
         result['memory_pressure'] = parse_linux_pressure(Path('/proc/pressure/memory').read_text())
@@ -92,6 +190,10 @@ def measure_host():
         raise ValueError('unsupported OS: ' + system)
     result['load_per_core'] = os.getloadavg()[0] / result['cores']
     result['free_disk_gib'] = shutil.disk_usage(Path.home()).free / GIB
+    try:
+        result['network'] = measure_network(system)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        result['network'] = {'error': str(exc)}
     return result
 
 # END PROBE
@@ -107,7 +209,7 @@ MIN_PERSONAL_IDLE_SECONDS = 15 * 60
 SSH_TIMEOUT_SECONDS = 20
 HEADROOM_RAM_GIB_PER_TASK = 6
 HEADROOM_CORES_PER_TASK = 2
-CONFIG_PATH = Path(__file__).resolve().parents[1] / 'config/compute-pool.json'
+CONFIG_PATH = Path(__file__).resolve().parents[3] / 'config/compute-pool.json'
 
 
 def load_config(path):
@@ -132,23 +234,23 @@ def load_config(path):
             raise ValueError('duplicate environment label or SSH target')
         labels.add(host['env_label'])
         targets.add(host['ssh'])
+    for host in config['hosts']:
+        if 'home_reference' in host and (not isinstance(host['home_reference'], str)
+                                        or host['home_reference'] not in labels
+                                        or host['home_reference'] == host['env_label']):
+            raise ValueError('home_reference must name another configured environment')
     return config
 
 
 def valid_ssh_target(target):
     # SSH aliases or user@host only; never allow options, shell syntax or whitespace.
-    return not target.startswith('-') and bool(
-        re.fullmatch(r'(?:[\w.-]+@)?[\w][\w.-]*', target, re.ASCII))
+    return bool(re.fullmatch(r'(?:[\w.-]+@)?[\w][\w.-]*', target, re.ASCII))
 
 
 def matches_local(host, hostname):
     names = [host['ssh'].split('@')[-1]] + host.get('hostnames', [])
-
-    def normalize(name):
-        name = name.casefold()
-        return name[:-6] if name.endswith('.local') else name
-
-    return any(normalize(name) == normalize(hostname) for name in names)
+    return any(name.casefold().split('.')[0] == hostname.casefold().split('.')[0]
+               for name in names)
 
 
 def task_cap(readings, limits):
@@ -156,7 +258,24 @@ def task_cap(readings, limits):
                       int(readings['total_memory_gib'] / limits['ram_gib_per_task'])))
 
 
-def assess(readings, host, roles):
+def detect_location(readings, reference):
+    network = readings.get('network', {})
+    home = (reference or {}).get('network', {})
+    mac = normalize_mac(network.get('gateway_mac'))
+    home_mac = normalize_mac(home.get('gateway_mac'))
+    interfaces = {normalize_mac(value) for value in home.get('interface_macs', [])} - {None}
+    if not readings.get('reachable') or not (reference or {}).get('reachable') or not mac:
+        return 'unknown', 'gateway or home-reference reading unavailable'
+    if mac in interfaces:
+        return 'home', 'gateway MAC matches home-reference interface'
+    if not home_mac:
+        return 'unknown', 'home-reference gateway MAC unavailable'
+    if mac == home_mac:
+        return 'home', 'gateway MAC matches home-reference gateway (IPs may differ)'
+    return 'away', 'gateway MAC differs from home-reference gateway and interfaces'
+
+
+def assess(readings, host, roles, reference=None):
     result = dict(readings, role=host['role'] if host else None,
                   enabled=host['enabled'] if host else False)
     busy_reasons = []
@@ -186,10 +305,25 @@ def assess(readings, host, roles):
         reasons.append('host disabled in config')
     personal_reasons = []
     if result['role'] == 'personal':
+        mode = readings.get('location_mode', 'unknown')
+        detected, reason = detect_location(readings, reference)
+        location = {'auto': detected, 'home': 'home', 'travel': 'away'}.get(mode, 'unknown')
+        location_reason = (reason if mode == 'auto' else 'manual {} override'.format(mode))
+        if mode not in ('auto', 'home', 'travel') or readings.get('location_mode_error'):
+            location = 'unknown'
+            location_reason = readings.get('location_mode_error', 'location override reading unavailable')
+        result.update(location_mode=mode, detected_location=detected, location=location,
+                      location_mode_source=readings.get('location_mode_source', 'unavailable'),
+                      location_reason=location_reason,
+                      detection_reason=reason, home_reference=host.get('home_reference'),
+                      home_reference_network=(reference or {}).get('network'))
+        if location != 'home':
+            personal_reasons.append('location {}: {}'.format(location, result['location_reason']))
         if readings.get('on_ac_power') is not True:
             personal_reasons.append('AC power unavailable or not connected')
         idle = readings.get('user_idle_seconds')
-        if idle is None or idle < MIN_PERSONAL_IDLE_SECONDS:
+        if (type(idle) not in (int, float) or not math.isfinite(idle)
+                or idle < MIN_PERSONAL_IDLE_SECONDS):
             personal_reasons.append('user idle unavailable or < 900 seconds')
     cap = task_cap(readings, roles[host['role']]) if host and readings.get('reachable') else 0
     if cap == 0:
@@ -204,6 +338,42 @@ def assess(readings, host, roles):
                   personal_eligibility_reasons=personal_reasons, task_cap=cap,
                   headroom=round(headroom, 3))
     return result
+
+
+def placement_order(hosts, counts):
+    """Eligible portable-task choices; callers reserve resources and reassess after each choice."""
+    tier = {'dedicated': 0, 'personal': 1, 'primary': 2}
+    return sorted((host for host in hosts if host['eligible_for_new_work']
+                   and host['env_label'] in counts
+                   and counts[host['env_label']] < host['task_cap']),
+                  key=lambda host: (tier[host['role']], -host['headroom'], not host['local']))
+
+
+def set_location_mode(path, label, mode):
+    config = load_config(path)
+    host = next((host for host in config['hosts'] if host['env_label'] == label), None)
+    if host is None:
+        raise ValueError('unmapped environment label {!r}'.format(label))
+    if host['role'] != 'personal':
+        raise ValueError('location overrides require a personal host')
+    if mode not in ('auto', 'home', 'travel'):
+        raise ValueError('invalid location mode')
+    try:
+        if matches_local(host, socket.gethostname()):
+            result = write_location_mode(mode)
+        else:
+            source = Path(__file__).read_text().split('\n# END PROBE\n', 1)[0]
+            completed = subprocess.run(
+                ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host['ssh'],
+                 'export PATH=/opt/homebrew/bin:$PATH; python3 -'],
+                input=source + '\nprint(json.dumps(write_location_mode(' + repr(mode) + ')))\n',
+                text=True, capture_output=True, check=True, timeout=SSH_TIMEOUT_SECONDS)
+            result = json.loads(completed.stdout)
+        if result.get('location_mode') != mode or result.get('location_mode_error'):
+            raise ValueError('override verification failed')
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ValueError('cannot set location mode on {}: {}'.format(host['ssh'], exc)) from exc
 
 
 def validate_readings(readings):
@@ -225,7 +395,9 @@ def probe(target=None):
             return validate_readings(measure_host())
         source = Path(__file__).read_text().split('\n# END PROBE\n', 1)[0]
         completed = subprocess.run(
-            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', target, 'python3 -'],
+            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', target,
+             'COMPUTE_POOL_ARP="$(/usr/sbin/arp -an 2>/dev/null)"; '
+             'export COMPUTE_POOL_ARP; export PATH=/opt/homebrew/bin:$PATH; python3 -'],
             input=source + '\nprint(json.dumps(measure_host()))\n', text=True,
             capture_output=True, check=True, timeout=SSH_TIMEOUT_SECONDS)
         return validate_readings(json.loads(completed.stdout))
@@ -252,6 +424,12 @@ def table(hosts):
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     lines = ['  '.join(cell.ljust(width) for cell, width in zip(row, widths)) for row in rows]
     for host in hosts:
+        if host.get('role') == 'personal':
+            lines.append('{}: mode={} source={} location={} detected={}; {}'.format(
+                host['target'], host['location_mode'], host['location_mode_source'],
+                host['location'], host['detected_location'], host['location_reason']))
+            if host['location_mode'] != 'auto':
+                lines.append('{}: detection: {}'.format(host['target'], host['detection_reason']))
         if host['eligibility_reasons']:
             lines.append('{}: {}'.format(host['target'], '; '.join(host['eligibility_reasons'])))
         if host.get('error'):
@@ -265,11 +443,19 @@ def main(argv=None):
     parser.add_argument('--env-label', action='append', default=[])
     parser.add_argument('--ssh', action='append', default=[])
     parser.add_argument('--table', action='store_true')
+    parser.add_argument('--set-location-mode', choices=('auto', 'home', 'travel'),
+                        help='set the override file on one personal --env-label host, then exit')
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
         labels = {host['env_label']: host for host in config['hosts']}
         targets = {host['ssh']: host for host in config['hosts']}
+        if args.set_location_mode:
+            if len(args.env_label) != 1 or args.ssh:
+                parser.error('--set-location-mode requires exactly one --env-label and no --ssh')
+            result = set_location_mode(args.config, args.env_label[0], args.set_location_mode)
+            print(json.dumps(dict(result, env_label=args.env_label[0]), ensure_ascii=False))
+            return 0
         remote = list(args.ssh)
         for label in args.env_label:
             if label not in labels:
@@ -278,7 +464,7 @@ def main(argv=None):
         if not all(valid_ssh_target(target) for target in remote):
             parser.error('invalid SSH target')
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        parser.error('invalid compute-pool config: {}'.format(exc))
+        parser.error(str(exc))
     local_host = next((host for host in config['hosts']
                        if matches_local(host, socket.gethostname())), None)
     requests = [(None, local_host)]
@@ -286,11 +472,19 @@ def main(argv=None):
         if not (local_host and target == local_host['ssh']) and not matches_local(
                 {'ssh': target}, socket.gethostname()):
             requests.append((target, targets.get(target)))
-    with ThreadPool(max_workers=min(32, len(requests))) as probes:
-        readings = list(probes.map(probe, (target for target, _ in requests)))
+    # A personal orchestrator must measure its home reference even when not explicitly selected.
+    for _, host in list(requests):
+        reference = labels.get(host.get('home_reference')) if host else None
+        if reference and not any(item and item['env_label'] == reference['env_label']
+                                 for _, item in requests):
+            requests.append((reference['ssh'], reference))
+    with ThreadPoolExecutor(max_workers=min(32, len(requests))) as executor:
+        readings = list(executor.map(probe, (target for target, _ in requests)))
     hosts = []
+    by_label = {host['env_label']: reading for (_, host), reading in zip(requests, readings) if host}
     for (target, host), reading in zip(requests, readings):
-        result = assess(reading, host, config['roles'])
+        reference = by_label.get(host.get('home_reference')) if host else None
+        result = assess(reading, host, config['roles'], reference)
         result.update(target=target or socket.gethostname(), local=target is None,
                       env_label=host['env_label'] if host else None)
         hosts.append(result)
@@ -299,4 +493,11 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    if (platform.system() == 'Darwin' and 'COMPUTE_POOL_ARP' not in os.environ
+            and not any(arg.startswith('--set-location-mode') for arg in sys.argv[1:])):
+        # exec, rather than spawning a shell from Python, also works for Mac-local runs.
+        os.execv('/bin/sh', ['sh', '-c',
+                            'COMPUTE_POOL_ARP="$(/usr/sbin/arp -an 2>/dev/null)"; '
+                            'export COMPUTE_POOL_ARP; exec "$@"',
+                            'sh', sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
     raise SystemExit(main())

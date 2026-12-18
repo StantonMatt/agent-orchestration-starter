@@ -1,0 +1,49 @@
+#!/bin/sh
+# Keep tracing off even when called through sh -x. Python preserves stdin.
+set +x
+if [ -x /opt/homebrew/bin/python3 ]; then
+    gateway_python=/opt/homebrew/bin/python3
+else
+    gateway_python=python3
+fi
+exec "$gateway_python" -c '
+import os
+from pathlib import Path
+import shutil
+import sys
+
+name = "PERSONAL_CODEX_GATEWAY_API_KEY"
+path = Path.home() / ".config/personal-codex-router/codex-client.env"
+os.environ.pop(name, None)
+try:
+    data = path.read_bytes()
+    prefix = (name + "=").encode("ascii")
+    value = data[len(prefix):-1]
+    if (not data.startswith(prefix) or not data.endswith(b"\n") or not value
+            or any(c < 33 or c > 126 or c in (34, 39) for c in value)):
+        raise ValueError()
+    os.environ[name] = value.decode("ascii")
+except FileNotFoundError:
+    print("codex-with-gateway: key file missing; using static fallback", file=sys.stderr)
+except (OSError, ValueError):
+    print("codex-with-gateway: key file invalid; using static fallback", file=sys.stderr)
+
+wrapper = os.path.realpath(sys.argv[1])
+override = os.environ.get("CODEX_WITH_GATEWAY_BIN")
+if override:
+    override = os.path.expanduser(override)
+    candidates = [shutil.which(override) or override]
+else:
+    candidates = [os.path.join(p or os.curdir, "codex") for p in os.get_exec_path()]
+    candidates += [str(Path.home() / ".local/bin/codex"), "/opt/homebrew/bin/codex"]
+for candidate in candidates:
+    try:
+        if os.path.realpath(candidate) == wrapper or os.path.samefile(candidate, wrapper):
+            continue
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            os.execv(candidate, [candidate] + sys.argv[2:])
+    except OSError:
+        continue
+print("codex-with-gateway: real Codex executable unavailable", file=sys.stderr)
+sys.exit(127)
+' "$0" "$@"

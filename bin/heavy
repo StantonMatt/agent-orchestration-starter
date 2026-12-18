@@ -1,34 +1,407 @@
 #!/usr/bin/env python3
-"""Run a finite job with shared slots, enough free RAM and low memory pressure.
+"""Run a finite heavy job with priority-aware slots, enough RAM, and low PSI.
 
-HEAVY_SLOTS sets the slot count (default 4; positive integer).
-HEAVY_MIN_FREE_GIB sets the minimum available RAM (default 4; nonnegative).
-Use consistent limits for jobs sharing ~/.cache/heavy-slots.
-HEAVY_ALLOW_DUPLICATE=1 allows identical queued or running commands; otherwise
-such duplicates exit 75. Unavailable dedupe locks skip duplicate detection.
-Use this for finite jobs, not long-running servers or watchers.
+Jobs need the lesser of 8 GiB and 35% of total RAM available (8 GiB if total is unknown).
+
+Four slots are shared machine-wide; normal jobs may hold at most three and yield
+admission to waiting priority projects from ~/.config/agent-priority/projects.conf.
+Priority projects share slots fairly only while another project is waiting.
+Normal jobs choose the project with fewest holders, then the oldest waiter.
+Low projects from ~/.config/agent-priority/low-projects.conf use idle resources
+only: at most two slots, 4 GiB extra free RAM, half the full-PSI limit, and the
+lowest CPU/IO priority. Priority wins if both configs match; running jobs stay put.
+Not for long-running dev servers or watchers: they would hold a slot indefinitely.
+Missing shared locks are created on first use; existing locks open read-only for sandboxes.
+Missing project locks are created exclusively when permitted; otherwise fairness
+falls back to the original priority policy. Existing project files are never rewritten.
+Queue records use held locks for liveness and are removed after admission or exit.
+If queue records cannot be created/read, normal admission falls back to caps.
+
+CI-covered suites exit 78 unless HEAVY_LOCAL_FULL starts with ci-down:, ci-repro:
+or no-ci:, followed by a non-empty explanation. A brief requiring a local run
+is not a valid override reason. Accepted overrides are logged to local-full.log.
+
+Identical commands (resolved cwd and argv) are refused while queued or running,
+with exit code 75 (EX_TEMPFAIL). HEAVY_ALLOW_DUPLICATE=1 bypasses this check.
+Dedupe locks live in heavy-slots/dedupe; installers may pre-provision its
+cleanup.lock and command_lock_name(cwd, argv) files for read-only sandboxes.
+Their metadata is advisory and may be unavailable or stale when read-only;
+only a held flock blocks a duplicate. Unavailable dedupe locks skip the check.
+Old unlocked command locks are removed opportunistically after one day.
 """
 
 import fcntl
+import fnmatch
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
 
 SLOT_COUNT = 4
-MIN_AVAILABLE_BYTES = 4 * 1024**3
+NORMAL_CAP = 3
+LOW_CAP = 2
+WAITER_COUNT = 16
+MIN_AVAILABLE_BYTES = 8 * 1024**3
+MIN_AVAILABLE_FRACTION = 0.35
 MAX_SOME_AVG10 = 10.0
 MAX_FULL_AVG10 = 2.0
 REMINDER_SECONDS = 60
 DUPLICATE_EXIT = 75
 DEDUPE_MAX_AGE = 24 * 60 * 60
+CI_COVERED_EXIT = 78
+CI_COVERED_CONFIG = Path(__file__).resolve().parent.parent / "config" / "heavy-ci-covered.conf"
 SLOTS_DIR = Path.home() / ".cache" / "heavy-slots"
+CONFIG_PATH = Path.home() / ".config" / "agent-priority" / "projects.conf"
+LOW_CONFIG_PATH = Path.home() / ".config" / "agent-priority" / "low-projects.conf"
 MEMINFO_PATH = Path("/proc/meminfo")
 PRESSURE_PATH = Path("/proc/pressure/memory")
+
+
+def ci_covered_rules():
+    """Load the entire JSON policy atomically: one bad rule disables this check."""
+    path = os.environ.get("HEAVY_CI_COVERED_CONFIG", str(CI_COVERED_CONFIG))
+    try:
+        rules = json.loads(Path(path).read_text())
+        if not isinstance(rules, list):
+            raise ValueError("expected a list of rules")
+        for rule in rules:
+            if not isinstance(rule, dict) or set(rule) - {
+                    "repo", "name", "commands", "kind", "projects", "filters", "evidence"}:
+                raise ValueError("invalid rule fields")
+            for key in ("repo", "name", "evidence"):
+                if not isinstance(rule.get(key), str) or not rule[key].strip():
+                    raise ValueError(f"invalid {key}")
+            commands = rule.get("commands")
+            if not isinstance(commands, list) or not commands:
+                raise ValueError("expected command prefixes")
+            for command in commands:
+                if (not isinstance(command, list) or not command
+                        or not all(isinstance(arg, str) and arg for arg in command)):
+                    raise ValueError("invalid command prefix")
+            if rule.get("kind", "suite") not in ("suite", "playwright", "cargo"):
+                raise ValueError("invalid rule kind")
+            for key in ("projects", "filters"):
+                if key in rule and (not isinstance(rule[key], list) or not rule[key]
+                                    or not all(isinstance(arg, str) and arg for arg in rule[key])):
+                    raise ValueError(f"invalid {key}")
+        return rules
+    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
+        print(f"[heavy] warning: cannot load CI-covered rules ({path}): {exc}; "
+              "running normally", file=sys.stderr)
+        return []
+
+
+def repository_name(cwd):
+    """Worktrees share the main checkout's common git directory."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=cwd, capture_output=True, text=True, timeout=2, check=True)
+        common = Path(result.stdout.strip()).resolve()
+        return common.parent.name if common.name == ".git" else common.name.removesuffix(".git")
+    except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def command_forms(command, filters=(), depth=0):
+    """Inspect common launchers without executing shell text or package scripts.
+
+    Shell support is deliberately best effort: split simple command lists and
+    recursively inspect their argv. Dynamic substitutions/functions are not eval'd.
+    """
+    if not command or depth > 12:
+        return
+    command = list(command)
+    while command and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", command[0], re.S):
+        command.pop(0)
+    if not command:
+        return
+    executable = Path(command[0]).name
+    args = command[1:]
+    if executable == "env":
+        while args:
+            if args[0] in ("-u", "--unset") and len(args) > 1:
+                args = args[2:]
+            elif args[0] in ("-i", "--ignore-environment", "--") or args[0].startswith("--unset="):
+                args = args[1:]
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", args[0], re.S):
+                args = args[1:]
+            else:
+                break
+        yield from command_forms(args, filters, depth + 1)
+        return
+    if executable in ("bash", "sh"):
+        for index, arg in enumerate(args[:-1]):
+            if arg.startswith("-") and "c" in arg[1:] and not arg.startswith("--"):
+                try:
+                    lexer = shlex.shlex(args[index + 1], posix=True, punctuation_chars=";&|()\n")
+                    lexer.whitespace = " \t\r"
+                    lexer.whitespace_split = True
+                    part = []
+                    for token in list(lexer) + [";"]:
+                        if token and all(char in ";&|()\n" for char in token):
+                            yield from command_forms(part, filters, depth + 1)
+                            part = []
+                        else:
+                            part.append(token)
+                except ValueError:
+                    pass
+                return
+    if executable in ("pnpm", "pnpm.cjs", "npm", "npx"):
+        selected = list(filters)
+        while args and args[0].startswith("-"):
+            option = args.pop(0)
+            key, _, value = option.partition("=")
+            if (key in ("--filter", "-F", "--dir", "-C", "--prefix", "--workspace", "--package", "-p")
+                    or (key == "-w" and executable == "npm")):
+                if not value and args:
+                    value = args.pop(0)
+                if key in ("--filter", "-F", "--workspace", "-w"):
+                    selected.append(value)
+        if args[:1] in (["exec"], ["dlx"]):
+            yield from command_forms(args[1:], tuple(selected), depth + 1)
+        elif executable == "npx":
+            yield from command_forms(args, tuple(selected), depth + 1)
+        else:
+            if args[:1] == ["run"]:
+                args = args[1:]
+                while args and args[0].startswith("-"):
+                    args = args[1:]
+            yield ["pnpm", *args], tuple(selected)
+            if executable != "npm":
+                # `pnpm vitest ...` runs the binary when no script has that name.
+                yield from command_forms(args, tuple(selected), depth + 1)
+        return
+    # Support absolute node_modules/.bin paths and versioned npx executables.
+    executable = re.sub(r"@\d.*$", "", executable)
+    if executable == "cargo" and args and args[0].startswith("+"):
+        args = args[1:]
+    if executable == "node":
+        while args and args[0].startswith("-"):
+            if args[0] == "--test":
+                yield ["node", *args], filters
+                return
+            option = args.pop(0)
+            if option in ("-e", "--eval", "-p", "--print"):
+                return  # Dynamic JavaScript is outside this best-effort check.
+            if option in ("--require", "-r", "--import", "--env-file", "--env-file-if-exists") and args:
+                args.pop(0)
+        if args and args[0].endswith((".mjs", ".cjs", ".js")):
+            args[0] = Path(args[0]).name
+    yield [executable, *args], filters
+
+
+def test_selection(args):
+    """Return (focused flag, explicit test files, Vitest projects).
+
+    Reporter/config/output paths and resource flags never count as selectors.
+    Sharding alone is still a whole-suite invocation for this policy.
+    """
+    focused = False
+    files = []
+    projects = []
+    selectors = {"-t", "--testNamePattern", "-g", "--grep", "--grep-invert",
+                 "--changed", "--related", "--test-name-pattern", "--ids", "--limit"}
+    value_options = {"--project", "--config", "-c", "--reporter", "--report-dir",
+                     "--output", "--outputFile", "--output-file", "--dir", "--root",
+                     "--test-list", "--base", "--shard", "--workers", "--maxWorkers",
+                     "--minWorkers", "--timeout", "--testTimeout", "--hookTimeout",
+                     "--filter", "--exclude", "--coverage.reportsDirectory"}
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        key, separator, value = arg.partition("=")
+        if arg.startswith(("-t", "-g")) and not arg.startswith("--") and len(arg) > 2:
+            focused = True
+        elif key in selectors:
+            if separator:
+                disabled = ("", "false", "0") if key in ("--changed", "--related") else ("",)
+                focused |= value not in disabled
+            elif key in ("--changed", "--related"):
+                focused = True
+            elif index + 1 < len(args) and args[index + 1]:
+                focused = True
+                index += 1
+        elif key in value_options or key.startswith("--reporter.") or key.startswith("--outputFile."):
+            if not separator and index + 1 < len(args):
+                index += 1
+                value = args[index]
+            if key == "--project":
+                projects.append(value)
+        elif not arg.startswith("-") and not any(char in arg for char in "*?[]{}"):
+            if re.search(r"\.[cm]?[jt]sx?(?::\d+(?::\d+)?)?$", arg):
+                files.append(arg)
+        index += 1
+    return focused, files, projects
+
+
+def ci_covered_rule(cwd, command, rules):
+    """Pure decision after repo discovery; no queue/lock state is touched."""
+    repo = repository_name(cwd)
+    if repo is None:
+        return None
+    for argv, filters in command_forms(command):
+        for rule in rules:
+            if rule["repo"] != repo:
+                continue
+            if rule.get("filters") and not set(filters).intersection(rule["filters"]):
+                continue
+            for prefix in rule["commands"]:
+                if argv[:len(prefix)] != prefix:
+                    continue
+                args = argv[len(prefix):]
+                if any(arg in ("--help", "-h", "--version", "--list", "--list-files") for arg in args):
+                    continue
+                if prefix == ["vitest"] and args[:1] in (["list"], ["bench"], ["init"]):
+                    continue
+                if rule.get("kind") == "cargo":
+                    if not cargo_is_focused(args):
+                        return rule
+                    continue
+                focused, files, projects = test_selection(args)
+                if rule.get("projects") and projects:
+                    positive = [project for project in projects if not project.startswith("!")]
+                    negative = [project[1:] for project in projects if project.startswith("!")]
+                    covered = [project for project in rule["projects"]
+                               if (not positive or any(fnmatch.fnmatchcase(project, pattern) for pattern in positive))
+                               and not any(fnmatch.fnmatchcase(project, pattern) for pattern in negative)]
+                    if not covered:
+                        continue
+                if rule.get("kind") == "playwright":
+                    if len(files) > 2 or (not focused and not files):
+                        return rule
+                elif not focused and not files:
+                    return rule
+    return None
+
+
+def cargo_is_focused(args):
+    """A target or test-name selector narrows Cargo; build/resource flags don't."""
+    target_flags = {"--test", "--bin", "--example", "--bench"}
+    value_flags = {"--manifest-path", "--package", "-p", "--profile", "--target",
+                   "--target-dir", "--jobs", "-j", "--features", "-F", "--exclude",
+                   "--color", "--message-format", "--config", "--lockfile-path"}
+    harness_values = {"--test-threads", "--format", "--logfile", "--color"}
+    harness = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        key, separator, value = arg.partition("=")
+        if arg == "--":
+            harness = True
+        elif not harness and key in ("--lib", "--doc"):
+            return True
+        elif not harness and key in target_flags:
+            if value or (not separator and index + 1 < len(args)
+                         and args[index + 1] and not args[index + 1].startswith("-")):
+                return True
+        elif key in (harness_values if harness else value_flags):
+            if not separator:
+                index += 1
+        elif not arg.startswith("-") and arg:
+            return True
+        index += 1
+    return False
+
+
+def check_ci_covered(cwd, command):
+    rule = ci_covered_rule(cwd, command, ci_covered_rules())
+    if rule is None:
+        return True
+    reason = os.environ.get("HEAVY_LOCAL_FULL", "")
+    if re.match(r"^(ci-down:|ci-repro:|no-ci:)\s*\S", reason):
+        print(f"[heavy] local full-suite override for {rule['repo']}/{rule['name']}: {reason}",
+              file=sys.stderr)
+        try:
+            SLOTS_DIR.mkdir(parents=True, exist_ok=True)
+            with (SLOTS_DIR / "local-full.log").open("a") as handle:
+                handle.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                         "cwd": str(cwd), "command": command, "reason": reason}) + "\n")
+        except (OSError, UnicodeError):
+            pass  # An unavailable audit log must never prevent an emergency run.
+        return True
+    print(f"[heavy] refused: {rule['repo']}/{rule['name']} is a whole suite covered by CI. "
+          "Run focused tests, push, let CI run the suite, and merge when green. "
+          'Accepted overrides: HEAVY_LOCAL_FULL="ci-down: <why CI is broken>", '
+          '"ci-repro: <specific CI failure>" or "no-ci: <suite absent from CI>". '
+          'A brief requiring a local run is not a valid reason.',
+          file=sys.stderr)
+    return False
+
+
+def priority_projects(cwd, config_path=None):
+    """Return the matched repo name and all configured project names."""
+    try:
+        lines = (CONFIG_PATH if config_path is None else config_path).read_text().splitlines()
+    except (OSError, UnicodeError):
+        return None, set()
+    matched = None
+    projects = set()
+    for line in lines:
+        prefix = line.split("#", 1)[0].strip()
+        if not prefix:
+            continue
+        try:
+            configured = Path(prefix).expanduser()
+            path = configured.resolve()
+            # Use the configured repo name, even if the prefix is a symlink.
+            key = configured.name
+            projects.add(key)
+            if matched is None and (cwd == path or path in cwd.parents):
+                matched = key
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return matched, projects
+
+
+def project_lock_names(project):
+    """Stable, bounded filenames, independent of unusual repo-name characters."""
+    token = hashlib.sha256(project.encode()).hexdigest()
+    return (
+        [f"project-{token}-holder-{index}.lock" for index in range(SLOT_COUNT)],
+        [f"project-{token}-waiter-{index}.lock" for index in range(WAITER_COUNT)],
+    )
+
+
+def open_project_locks(project):
+    """Open/provision one small lock set, or return None for legacy admission.
+
+    Installers can call this for each configured project before sandboxed jobs
+    start. Try read-only first; exclusive creation never truncates an existing
+    lock inode. A partially provisioned set is harmless and can be completed by
+    the installer later.
+    """
+    opened = []
+    try:
+        groups = []
+        for names in project_lock_names(project):
+            group = []
+            for name in names:
+                path = SLOTS_DIR / name
+                try:
+                    handle = open(path, "rb")
+                except FileNotFoundError:
+                    try:
+                        with open(path, "xb"):
+                            pass
+                    except FileExistsError:
+                        pass
+                    handle = open(path, "rb")
+                opened.append(handle)
+                group.append(handle)
+            groups.append(group)
+        return tuple(groups)
+    except OSError:
+        for handle in opened:
+            handle.close()
+        return None
 
 
 def try_lock(handle):
@@ -135,6 +508,102 @@ def claim_command(cwd, command, started):
         return None, None
 
 
+def count_held(handles, exclude=None):
+    held = 0
+    for handle in handles:
+        if handle is exclude:
+            continue
+        if try_lock(handle):
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        else:
+            held += 1
+    return held
+
+
+def register_waiter(project, job_class):
+    """Caller holds admission.lock; unique files allow unbounded ordered waiters.
+
+    Project holder locks remain the source of running counts. Only these queue
+    records are writable, so pre-provisioned project locks still work read-only.
+    """
+    handle = None
+    try:
+        directory = SLOTS_DIR / "queue"
+        directory.mkdir(exist_ok=True)
+        order = time.monotonic_ns()
+        handle = (directory / f"{os.getpid()}-{order}.json").open("x+b")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        record = dict(project=project, job_class=job_class, order=order)
+        update_waiter(handle, record)
+        return handle, record
+    except OSError:
+        if handle is not None:
+            remove_waiter(handle)
+        return None, None
+
+
+def update_waiter(handle, record):
+    handle.seek(0)
+    handle.write(json.dumps(record).encode())
+    handle.truncate()
+    handle.flush()
+
+
+def remove_waiter(handle):
+    try:
+        Path(handle.name).unlink()
+    except OSError:
+        pass
+    finally:
+        handle.close()
+
+
+def queued_jobs(own_handle, own_record):
+    """Read live records under admission.lock, discarding crashed waiters.
+
+    Never probe our own lock: probing it would release our registration.
+    An unreadable queue disables normal fairness; low jobs wait instead.
+    """
+    records = []
+    try:
+        for path in sorted((SLOTS_DIR / "queue").glob("*.json")):
+            if own_handle is not None and str(path) == own_handle.name:
+                records.append(own_record)
+                continue
+            try:
+                handle = path.open("rb")
+            except FileNotFoundError:
+                continue  # A waiter may exit and unlink its own record.
+            with handle:
+                if try_lock(handle):
+                    path.unlink()
+                    continue
+                record = json.load(handle)
+                if (not isinstance(record, dict)
+                        or not isinstance(record.get("project"), str)
+                        or record.get("job_class") not in ("priority", "normal", "low")
+                        or not isinstance(record.get("order"), int)):
+                    return None
+                records.append(record)
+        return records
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def low_command(command):
+    """Best-effort IO/background scheduling; nice is available on both hosts."""
+    wrapper = []
+    if sys.platform == "darwin":
+        taskpolicy = shutil.which("taskpolicy")
+        if taskpolicy:
+            wrapper = [taskpolicy, "-b"]
+    elif sys.platform.startswith("linux"):
+        ionice = shutil.which("ionice")
+        if ionice:
+            wrapper = [ionice, "-c", "3"]
+    return ["nice", "-n", "19", *wrapper, *command]
+
+
 def available_memory():
     if sys.platform == "darwin":
         try:
@@ -143,8 +612,7 @@ def available_memory():
             percent = next(float(line.split(":", 1)[1].strip().rstrip("%"))
                            for line in report.splitlines()
                            if line.startswith("System-wide memory free percentage:"))
-            total = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"],
-                                                text=True, timeout=2))
+            total = total_memory() or 0
             if not 0 <= percent <= 100 or total <= 0:
                 raise ValueError("invalid memory reading")
             return total * percent / 100
@@ -157,6 +625,22 @@ def available_memory():
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def total_memory():
+    try:
+        if sys.platform == "darwin":
+            return int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"],
+                                               text=True, timeout=2))
+        return next(int(line.split()[1]) * 1024 for line in MEMINFO_PATH.read_text().splitlines()
+                    if line.startswith("MemTotal:"))
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def min_available(total, low):
+    base = min(MIN_AVAILABLE_BYTES, total * MIN_AVAILABLE_FRACTION) if total else MIN_AVAILABLE_BYTES
+    return base + (4 * 1024**3 if low else 0)
 
 
 def memory_pressure():
@@ -185,10 +669,15 @@ def memory_pressure():
     return None
 
 
-def provision_locks(slot_count):
+def provision_locks():
     """Create missing locks exclusively; never replace a held lock inode."""
     SLOTS_DIR.mkdir(parents=True, exist_ok=True)
-    names = [f"slot-{i}.lock" for i in range(slot_count)] + ["admission.lock"]
+    names = ([f"slot-{i}.lock" for i in range(SLOT_COUNT)]
+             + [f"slot-{i}.normal.lock" for i in range(SLOT_COUNT)]
+             + [f"slot-{i}.low.lock" for i in range(SLOT_COUNT)]
+             + [f"prio-waiter-{i}.lock" for i in range(WAITER_COUNT)]
+             + [f"normal-waiter-{i}.lock" for i in range(WAITER_COUNT)]
+             + ["admission.lock"])
     for name in names:
         path = SLOTS_DIR / name
         if not path.exists():
@@ -199,26 +688,10 @@ def provision_locks(slot_count):
                 pass
 
 
-def configured_limits():
-    try:
-        slot_count = int(os.environ.get("HEAVY_SLOTS", str(SLOT_COUNT)))
-        if slot_count < 1:
-            raise ValueError
-    except ValueError:
-        raise ValueError("HEAVY_SLOTS must be a positive integer") from None
-    try:
-        min_free_gib = float(os.environ.get(
-            "HEAVY_MIN_FREE_GIB", str(MIN_AVAILABLE_BYTES / 1024**3)))
-        if not math.isfinite(min_free_gib) or min_free_gib < 0:
-            raise ValueError
-    except ValueError:
-        raise ValueError("HEAVY_MIN_FREE_GIB must be a finite nonnegative number") from None
-    return slot_count, min_free_gib
-
-
 def main():
     try:
-        # Keep queued jobs identifiable until exec replaces this process.
+        # Name this process "heavy" however it was started (env shebang, python3 heavy),
+        # so stall detectors can see a queued job; exec into the job renames it.
         Path("/proc/self/comm").write_text("heavy")
     except OSError:
         pass
@@ -226,18 +699,17 @@ def main():
     if command[:1] == ["--"]:
         command = command[1:]
     if not command or command == ["--help"]:
-        print("Usage: heavy [--] <command> [args...]\n"
-              "HEAVY_SLOTS: shared slots (default 4; positive integer)\n"
-              "HEAVY_MIN_FREE_GIB: minimum available RAM (default 4; nonnegative)\n"
-              "HEAVY_ALLOW_DUPLICATE=1: allow an identical queued/running command\n"
-              "Use consistent limits for jobs sharing ~/.cache/heavy-slots.",
-              file=sys.stderr)
+        print("Usage: heavy <command> [args...]", file=sys.stderr)
         return 0 if command else 2
     handles = []
+    queue_handle = None
+    queue_record = None
+    job_class = "normal"
     try:
-        slot_count, min_free_gib = configured_limits()
-        provision_locks(slot_count)
         cwd = Path(os.getcwd()).resolve()
+        if not check_ci_covered(cwd, command):
+            return CI_COVERED_EXIT
+        provision_locks()
         started = time.strftime("%H:%M:%S")
         dedupe, duplicate = claim_command(cwd, command, started)
         if duplicate is not None:
@@ -250,58 +722,261 @@ def main():
             return DUPLICATE_EXIT
         if dedupe is not None:
             handles.append(dedupe)
-
+        # Base locks must already exist: workers can only read here.
         def open_lock(name):
             handle = open(SLOTS_DIR / name, "rb")
             handles.append(handle)
             return handle
 
-        slots = [open_lock(f"slot-{index}.lock") for index in range(slot_count)]
+        slots = [open_lock(f"slot-{index}.lock") for index in range(SLOT_COUNT)]
+        normal_slots = [open_lock(f"slot-{index}.normal.lock") for index in range(SLOT_COUNT)]
+        low_slots = [open_lock(f"slot-{index}.low.lock") for index in range(SLOT_COUNT)]
+        waiters = [open_lock(f"prio-waiter-{index}.lock") for index in range(WAITER_COUNT)]
+        # Normal waiters hold one of these even when queue records can't be
+        # written (read-only sandboxes), so low jobs still see them.
+        normal_waiters = [open_lock(f"normal-waiter-{index}.lock") for index in range(WAITER_COUNT)]
         admission = open_lock("admission.lock")
+        waiter = None
+        normal_waiter = None
+        project_waiter = None
+        waiter_project = None
+        project_locks = {}
+        fairness = None
+        repo_project = repository_name(cwd) or str(cwd)
         next_reminder = 0.0
         warned_memory = False
         warned_pressure = False
 
-        def memory_blockers():
-            nonlocal warned_memory, warned_pressure
+        def read_available():
+            nonlocal warned_memory
             available = available_memory()
-            pressure = memory_pressure()
-            blockers = []
             if available is None and not warned_memory:
-                print("[heavy] cannot read available memory; skipping RAM check",
-                      file=sys.stderr, flush=True)
+                action = "waiting for idle resources" if job_class == "low" else "skipping RAM check"
+                print(f"[heavy] {job_class}: cannot read available memory; {action}", file=sys.stderr, flush=True)
                 warned_memory = True
+            return available
+
+        def read_pressure():
+            nonlocal warned_pressure
+            pressure = memory_pressure()
             if pressure is None and not warned_pressure:
-                print("[heavy] cannot read memory pressure; skipping pressure check",
-                      file=sys.stderr, flush=True)
+                action = "waiting for idle resources" if job_class == "low" else "skipping pressure check"
+                print(f"[heavy] {job_class}: cannot read memory pressure; {action}", file=sys.stderr, flush=True)
                 warned_pressure = True
-            if available is not None and available < min_free_gib * 1024**3:
-                blockers.append(f"RAM below {min_free_gib:g} GiB "
-                                f"({available / 1024**3:.1f} GiB available)")
-            if pressure is not None and (pressure[0] >= MAX_SOME_AVG10
-                                         or pressure[1] >= MAX_FULL_AVG10):
+            return pressure
+
+        def memory_blockers():
+            available = read_available()
+            pressure = read_pressure()
+            blockers = []
+            low = job_class == "low"
+            minimum = min_available(total_memory(), low)
+            full_limit = MAX_FULL_AVG10 / 2 if low else MAX_FULL_AVG10
+            if available is None and low:
+                blockers.append("available RAM unknown")
+            elif available is not None and available < minimum:
+                blockers.append(f"RAM below {minimum / 1024**3:g} GiB ({available / 1024**3:.1f} GiB available)")
+            if pressure is None and low:
+                blockers.append("memory pressure unknown")
+            elif pressure is not None and (pressure[0] >= MAX_SOME_AVG10 or pressure[1] >= full_limit):
                 blockers.append("macOS memory pressure (warning or critical)" if sys.platform == "darwin"
                                 else f"PSI (some avg10={pressure[0]:.2f}, full avg10={pressure[1]:.2f})")
             return blockers
 
         while True:
             selected = None
-            # Serialize memory checks and slot acquisition. Release before waiting.
+            selected_normal = None
+            selected_low = None
+            selected_project = None
+            selected_priority_project = None
+            # Serialize waiter registration, cap checks, and slot acquisition.
+            # This lock is released before sleeping or executing the command.
             fcntl.flock(admission, fcntl.LOCK_EX)
             try:
+                matched, projects = priority_projects(cwd)
+                priority = matched is not None
+                low = not priority and priority_projects(cwd, LOW_CONFIG_PATH)[0] is not None
+                job_class = "priority" if priority else "low" if low else "normal"
+                project = repo_project
+                if priority and waiter is None:
+                    for handle in waiters:
+                        if try_lock(handle):
+                            waiter = handle
+                            break
+                elif not priority and waiter is not None:
+                    fcntl.flock(waiter, fcntl.LOCK_UN)
+                    waiter = None
+                if job_class == "normal" and normal_waiter is None:
+                    for handle in normal_waiters:
+                        if try_lock(handle):
+                            normal_waiter = handle
+                            break
+                elif job_class != "normal" and normal_waiter is not None:
+                    fcntl.flock(normal_waiter, fcntl.LOCK_UN)
+                    normal_waiter = None
+
+                if queue_handle is None:
+                    queue_handle, queue_record = register_waiter(project, job_class)
+                elif queue_record["job_class"] != job_class:
+                    queue_record["job_class"] = job_class
+                    update_waiter(queue_handle, queue_record)
+                queue = queued_jobs(queue_handle, queue_record)
+
+                def locks_for(key):
+                    if key not in project_locks:
+                        locks = open_project_locks(key)
+                        project_locks[key] = locks
+                        if locks is not None:
+                            for group in locks:
+                                handles.extend(group)
+                    return project_locks[key]
+
+                # Open each configured project's complete lock set once. If any
+                # set is unavailable, use legacy admission for this process.
+                fairness = None
+                if priority:
+                    for key in sorted(projects):
+                        locks_for(key)
+                    if all(project_locks[key] is not None for key in projects):
+                        fairness = {key: project_locks[key] for key in projects}
+                own_locks = locks_for(project)
+                if project_waiter is not None and (fairness is None or waiter_project != matched):
+                    fcntl.flock(project_waiter, fcntl.LOCK_UN)
+                    project_waiter = None
+                    waiter_project = None
+                if fairness is not None and project_waiter is None:
+                    for handle in fairness[matched][1]:
+                        if try_lock(handle):
+                            project_waiter = handle
+                            waiter_project = matched
+                            break
+
                 blockers = memory_blockers()
+                running = count_held(slots)
+                if running == SLOT_COUNT:
+                    blockers.append(f"slots full ({running} running)")
+                if fairness is not None:
+                    holders = {key: count_held(locks[0]) for key, locks in fairness.items()}
+                    # Our own queued job makes this project active. Never probe
+                    # its waiter handle: flock would unlock our registration.
+                    waiting = {key: count_held(locks[1]) for key, locks in fairness.items() if key != matched}
+                    active = 1 + sum(bool(holders[key] or waiting[key]) for key in waiting)
+                    share = math.ceil(SLOT_COUNT / active)
+                    others = sorted(key for key in waiting if waiting[key])
+                    if others and holders[matched] >= share:
+                        blockers.append(f"fair share ({matched} holds {holders[matched]}, " + ", ".join(others) + " waiting)")
+                if not priority:
+                    normal_running = count_held(normal_slots)
+                    if normal_running >= NORMAL_CAP:
+                        blockers.append(f"normal-class cap ({normal_running} held)")
+                    if count_held(waiters) or (queue and any(job["job_class"] == "priority" for job in queue)):
+                        blockers.append("priority jobs waiting")
+                if job_class == "normal" and queue_handle is not None and queue is not None:
+                    normal_queue = [job for job in queue if job["job_class"] == "normal"]
+                    queued_projects = {job["project"] for job in normal_queue}
+                    normal_locks = {key: locks_for(key) for key in queued_projects}
+                    if all(locks is not None for locks in normal_locks.values()):
+                        holders = {key: count_held(locks[0]) for key, locks in normal_locks.items()}
+                        first = min(normal_queue, key=lambda job: (holders[job["project"]], job["order"]))
+                        if first is not queue_record:
+                            blockers.append(f"fair share ({first['project']} waiting first with "
+                                            f"{holders[first['project']]} held)")
+                if low:
+                    low_running = count_held(low_slots)
+                    if low_running >= LOW_CAP:
+                        blockers.append(f"low-class cap ({low_running} held)")
+                    if queue_handle is None or queue is None:
+                        blockers.append("waiting queue unavailable")
+                    elif count_held(normal_waiters) or any(job["job_class"] == "normal" for job in queue):
+                        blockers.append("normal jobs waiting")
+
                 if not blockers:
-                    for handle in slots:
+                    for index, handle in enumerate(slots):
                         if try_lock(handle):
                             selected = handle
+                            if not priority:
+                                selected_normal = normal_slots[index]
+                                if not try_lock(selected_normal):
+                                    selected_normal = None
+                                    fcntl.flock(selected, fcntl.LOCK_UN)
+                                    selected = None
+                                    continue
+                            if low:
+                                selected_low = low_slots[index]
+                                if not try_lock(selected_low):
+                                    selected_low = None
+                                    if selected_normal is not None:
+                                        fcntl.flock(selected_normal, fcntl.LOCK_UN)
+                                        selected_normal = None
+                                    fcntl.flock(selected, fcntl.LOCK_UN)
+                                    selected = None
+                                    continue
+                            if own_locks is not None:
+                                selected_project = own_locks[0][index]
+                                if not try_lock(selected_project):
+                                    selected_project = None
+                                    if selected_low is not None:
+                                        fcntl.flock(selected_low, fcntl.LOCK_UN)
+                                        selected_low = None
+                                    if selected_normal is not None:
+                                        fcntl.flock(selected_normal, fcntl.LOCK_UN)
+                                        selected_normal = None
+                                    fcntl.flock(selected, fcntl.LOCK_UN)
+                                    selected = None
+                                    continue
+                            # Preserve priority's configured-prefix identity, even
+                            # for aliases/non-git paths, alongside the repo holder.
+                            if fairness is not None and matched != project:
+                                selected_priority_project = fairness[matched][0][index]
+                                if not try_lock(selected_priority_project):
+                                    selected_priority_project = None
+                                    if selected_project is not None:
+                                        fcntl.flock(selected_project, fcntl.LOCK_UN)
+                                        selected_project = None
+                                    fcntl.flock(selected, fcntl.LOCK_UN)
+                                    selected = None
+                                    continue
                             break
                     if selected is None:
                         blockers.append("slots full (no slot available)")
                     else:
+                        # Recheck gates with the slot held. Exclude our normal
+                        # lock from probes, which would otherwise unlock it.
                         blockers = memory_blockers()
+                        if not priority:
+                            normal_running = count_held(normal_slots, exclude=selected_normal)
+                            if normal_running >= NORMAL_CAP:
+                                blockers.append(f"normal-class cap ({normal_running} held)")
+                            if count_held(waiters):
+                                blockers.append("priority jobs waiting")
                         if blockers:
+                            if selected_priority_project is not None:
+                                fcntl.flock(selected_priority_project, fcntl.LOCK_UN)
+                                selected_priority_project = None
+                            if selected_project is not None:
+                                fcntl.flock(selected_project, fcntl.LOCK_UN)
+                                selected_project = None
+                            if selected_normal is not None:
+                                fcntl.flock(selected_normal, fcntl.LOCK_UN)
+                                selected_normal = None
+                            if selected_low is not None:
+                                fcntl.flock(selected_low, fcntl.LOCK_UN)
+                                selected_low = None
                             fcntl.flock(selected, fcntl.LOCK_UN)
                             selected = None
+                if selected is not None and waiter is not None:
+                    fcntl.flock(waiter, fcntl.LOCK_UN)
+                    waiter = None
+                if selected is not None and normal_waiter is not None:
+                    fcntl.flock(normal_waiter, fcntl.LOCK_UN)
+                    normal_waiter = None
+                if selected is not None and project_waiter is not None:
+                    fcntl.flock(project_waiter, fcntl.LOCK_UN)
+                    project_waiter = None
+                    waiter_project = None
+                if selected is not None and queue_handle is not None:
+                    remove_waiter(queue_handle)
+                    queue_handle = None
             finally:
                 fcntl.flock(admission, fcntl.LOCK_UN)
 
@@ -309,25 +984,28 @@ def main():
                 if dedupe is not None:
                     write_command_metadata(dedupe, cwd, command, started, "running")
                 for handle in handles:
-                    if handle is selected or handle is dedupe:
+                    if (handle is selected or handle is selected_normal
+                            or handle is selected_low or handle is selected_project
+                            or handle is selected_priority_project or handle is dedupe):
                         os.set_inheritable(handle.fileno(), True)
                     else:
                         handle.close()
-                os.execvp(command[0], command)
+                execution = low_command(command) if low else command
+                os.execvp(execution[0], execution)
             now = time.monotonic()
             if now >= next_reminder:
-                print("[heavy] waiting: " + "; ".join(blockers), file=sys.stderr, flush=True)
+                waiting = "low priority waiting for idle resources" if low else f"{job_class} waiting"
+                print(f"[heavy] {waiting}: " + "; ".join(blockers), file=sys.stderr, flush=True)
                 next_reminder = now + REMINDER_SECONDS
             time.sleep(0.25)
     except KeyboardInterrupt:
         return 130
-    except ValueError as exc:
-        print(f"[heavy] {exc}", file=sys.stderr)
-        return 2
     except OSError as exc:
-        print(f"[heavy] {exc}", file=sys.stderr)
+        print(f"[heavy] {job_class}: {exc}", file=sys.stderr)
         return 127 if isinstance(exc, FileNotFoundError) else 126
     finally:
+        if queue_handle is not None:
+            remove_waiter(queue_handle)
         for handle in handles:
             handle.close()
 

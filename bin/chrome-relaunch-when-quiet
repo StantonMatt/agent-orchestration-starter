@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""Relaunch the everyday Chrome onto its installed version, overnight and only when quiet.
+
+Run every 15 minutes from 03:00 to 04:45 by a systemd user timer (Linux) or a
+LaunchAgent (macOS). Each run relaunches only when it is 03:00-05:00, the
+default-profile Chrome runs an older version than the installed one, no agent
+is using Chrome, and the user is away; otherwise it logs why it skipped.
+Chrome is only ever asked to quit (SIGTERM / a quit event), never force-killed,
+and comes back with --restore-last-session (plus Chrome's own was.restarted flag,
+so a multi-profile Chrome skips its profile picker) so every profile's tabs return.
+
+  chrome-relaunch-when-quiet            check and relaunch if everything holds
+  chrome-relaunch-when-quiet --check    print each condition and the decision
+  chrome-relaunch-when-quiet --now      skip only the 03:00-05:00 window check (a daytime update);
+                                        combines with --check and --dry-run
+  chrome-relaunch-when-quiet --install  install and enable the timer/LaunchAgent
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+HOME = Path.home()
+WINDOW_HOURS = (3, 5)           # relaunch only from 03:00 up to 05:00 local time
+IDLE_SECONDS = 30 * 60          # user away: no input for this long, or the screen is locked
+MARKER_MAX_AGE = 2 * 3600       # Terra markers older than this are stale
+QUIT_TIMEOUT = 60
+START_TIMEOUT = 45
+AGENT_DIR = HOME / ".cache/agent-chrome"
+MARKER_DIR = AGENT_DIR / "terra-active"
+RELAUNCHING = AGENT_DIR / "relaunching"
+LOG_FILE = HOME / ".cache/chrome-relaunch/chrome-relaunch.log"
+# Written before asking Chrome to quit, removed once it is back. If Chrome exits only
+# after the give-up (say, after a "Leave site?" dialog), a later run relaunches it.
+PENDING = HOME / ".cache/chrome-relaunch/pending.json"
+PENDING_MAX_AGE = 3 * 3600
+LABEL = "chrome-relaunch-when-quiet"
+MAC_LABEL = "com.example.chrome-relaunch-when-quiet"
+MAC_APP = "/Applications/Google Chrome.app"
+LINUX_CHROME = "/opt/google/chrome/chrome"
+LINUX_LAUNCHERS = ("/usr/bin/google-chrome-stable", "/opt/google/chrome/google-chrome")
+# Desktop variables Chrome needs when systemd starts it (as agent_chrome.py does).
+SESSION_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+               "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP")
+# Per-launch or per-unit variables that must not leak into the new Chrome.
+DROP_ENV = ("XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "CHROME_WRAPPER", "CHROME_VERSION_EXTRA",
+            "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MANAGERPID", "LISTEN_PID",
+            "LISTEN_FDS", "NOTIFY_SOCKET")
+# A claude-chrome worker: its launcher, or the `claude -p --chrome` it runs.
+CLAUDE_CHROME = re.compile(r"claude-chrome/scripts/run_chrome\.py|(^|[\s/])claude\s(.*\s)?--chrome(\s|$)")
+# dpkg/apt or an unattended-upgrade run (not its always-on -shutdown helper).
+APT_RUNNING = re.compile(r"^\s*(\S*/)?(dpkg|apt|apt-get)(\s|$)|/unattended-upgrade(\s|$)")
+IDLE_STATUS = ("io.github.ExampleOwner.DesktopIdleStatus", "/io/github/ExampleOwner/DesktopIdleStatus",
+               "io.github.ExampleOwner.DesktopIdleStatus1")
+
+
+def default_user_data_dir(platform: str = sys.platform) -> Path:
+    if platform == "darwin":
+        return HOME / "Library/Application Support/Google/Chrome"
+    return HOME / ".config/google-chrome"
+
+
+def run(cmd: list[str], timeout: float = 10, env: Optional[dict[str, str]] = None) -> Optional[str]:
+    """Stdout of a successful command, else None."""
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+# ---------------------------------------------------------------- decisions
+
+def in_window(now: dt.datetime) -> bool:
+    return WINDOW_HOURS[0] <= now.hour < WINDOW_HOURS[1]
+
+
+def parse_version(text: Optional[str]) -> Optional[tuple[int, ...]]:
+    match = re.search(r"\b(\d+(?:\.\d+){1,3})\b", text or "")
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def is_outdated(installed: Optional[str], running: Optional[str]) -> bool:
+    a, b = parse_version(installed), parse_version(running)
+    return bool(a and b and a > b)
+
+
+def fresh_markers(markers: list[tuple[str, float]], now: float, max_age: float = MARKER_MAX_AGE) -> list[str]:
+    """Names of markers younger than max_age; older ones are stale."""
+    return [name for name, mtime in markers if now - mtime < max_age]
+
+
+def away_reason(locked: Optional[bool], idle: Optional[float]) -> tuple[bool, str]:
+    if locked:
+        return True, "screen is locked"
+    if idle is None:
+        return False, "can't read idle time"
+    if idle >= IDLE_SECONDS:
+        return True, f"idle {idle / 60:.0f} min"
+    return False, f"active {idle / 60:.0f} min ago"
+
+
+# ---------------------------------------------------------------- probes
+
+@dataclass
+class Browser:
+    pid: int
+    user_data_dir: Path
+    running_version: Optional[str]
+    installed_version: Optional[str]
+    args: list[str] = field(default_factory=list)  # flags to relaunch with (Linux)
+    env: dict[str, str] = field(default_factory=dict)
+    pending: bool = False  # already quit after an earlier run gave up waiting
+
+
+def lock_pid(user_data_dir: Path) -> Optional[int]:
+    """Chrome's SingletonLock links to '<host>-<pid>' while a browser owns the directory."""
+    try:
+        target = os.readlink(user_data_dir / "SingletonLock")
+    except OSError:
+        return None
+    pid = target.rpartition("-")[2]
+    return int(pid) if pid.isdigit() else None
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie is gone for our purposes.
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except (OSError, IndexError):
+            return False
+    state = run(["ps", "-o", "stat=", "-p", str(pid)])
+    return bool(state and not state.strip().startswith("Z"))
+
+
+def read_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def installed_version(platform: str = sys.platform) -> Optional[str]:
+    if platform == "darwin":
+        try:
+            with open(f"{MAC_APP}/Contents/Info.plist", "rb") as handle:
+                return plistlib.load(handle).get("CFBundleShortVersionString")
+        except (OSError, plistlib.InvalidFileException):
+            return None
+    out = run([LINUX_CHROME, "--version"])
+    version = parse_version(out)
+    return ".".join(map(str, version)) if version else None
+
+
+def mac_running_version(pid: int) -> Optional[str]:
+    """The framework version the browser's helper children were started from."""
+    out = run(["ps", "-A", "-o", "ppid=,args="]) or ""
+    for line in out.splitlines():
+        ppid, _, args = line.strip().partition(" ")
+        match = re.search(r"Google Chrome Framework\.framework/Versions/([\d.]+)/", args)
+        if ppid == str(pid) and match:
+            return match.group(1)
+    return None
+
+
+def linux_argv(raw: bytes) -> list[str]:
+    """Chrome retitles its browser process, so cmdline is often one space-joined string."""
+    argv = [part for part in raw.decode(errors="replace").split("\0") if part]
+    if len(argv) != 1:
+        return argv
+    words = argv[0].split(" ")
+    argv = words[:1]
+    for word in words[1:]:
+        # A new flag or URL starts an argument; anything else continued a path with spaces.
+        if word.startswith("--") or "://" in word or len(argv) == 1:
+            argv.append(word)
+        else:
+            argv[-1] += " " + word
+    return argv
+
+
+def find_browser(user_data_dir: Path, platform: str = sys.platform) -> tuple[Optional[Browser], str]:
+    pid = lock_pid(user_data_dir)
+    if pid is None or not pid_alive(pid):
+        return None, "everyday Chrome is not running"
+    args: list[str] = []
+    env: dict[str, str] = {}
+    if platform == "darwin":
+        command = run(["ps", "-o", "args=", "-p", str(pid)]) or ""
+        if "Google Chrome.app/Contents/MacOS/Google Chrome" not in command or "--headless" in command:
+            return None, f"pid {pid} holding the profile lock is not a desktop Chrome"
+        running = mac_running_version(pid) or read_text(user_data_dir / "Last Version")
+    else:
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+            argv = linux_argv(Path(f"/proc/{pid}/cmdline").read_bytes())
+            environ = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            return None, f"can't inspect Chrome pid {pid}"
+        if not exe.startswith(LINUX_CHROME) or any(a.startswith(("--type=", "--headless")) for a in argv):
+            return None, f"pid {pid} holding the profile lock is not a desktop Chrome"
+        args = [a for a in argv[1:] if a.startswith("--") and a != "--restore-last-session"]
+        env = dict(item.split("=", 1) for item in environ if "=" in item)
+        # Chrome writes 'Last Version' when it starts; a replaced binary is '(deleted)'.
+        running = read_text(user_data_dir / "Last Version")
+        if running is None and exe.endswith(" (deleted)"):
+            running = "0"
+    return Browser(pid, user_data_dir, running, installed_version(platform), args, env), ""
+
+
+def process_start(pid: int) -> Optional[str]:
+    """When the process started, to tell a pid from a later process that reused it."""
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return None
+    # Fixed language and zone, so a timezone change between nights keeps it equal.
+    return (run(["ps", "-o", "lstart=", "-p", str(pid)], env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+            or "").strip() or None
+
+
+def save_pending(browser: Browser, now: float) -> None:
+    PENDING.parent.mkdir(parents=True, exist_ok=True)
+    record = {"time": now, "pid": browser.pid, "start": process_start(browser.pid),
+              "user_data_dir": str(browser.user_data_dir),
+              "running_version": browser.running_version, "installed_version": browser.installed_version,
+              "args": browser.args, "env": browser.env}
+    tmp = PENDING.with_name(PENDING.name + ".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        json.dump(record, handle)
+    os.replace(tmp, PENDING)
+
+
+def clear_pending() -> None:
+    try:
+        PENDING.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def load_pending(user_data_dir: Path, now: float, clean: bool = True) -> Optional[Browser]:
+    """A pending relaunch for this user-data-dir; a stale or broken record is removed.
+
+    While the process it asked to quit is still running (say the user chose "Stay"
+    at a "Leave site?" dialog), the record never goes stale: Chrome treats a second
+    SIGTERM as a hard kill, so that process must never be asked again.
+    """
+    try:
+        record = json.loads(PENDING.read_text())
+        start = record.get("start")
+        same_process = bool(start) and pid_alive(int(record["pid"])) and process_start(int(record["pid"])) == start
+        fresh = same_process or now - float(record["time"]) < PENDING_MAX_AGE
+        browser = Browser(int(record["pid"]), Path(record["user_data_dir"]), record.get("running_version"),
+                          record.get("installed_version"), list(record.get("args", [])),
+                          dict(record.get("env", {})), pending=True)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        fresh, browser = False, None
+    if not fresh:
+        if clean:
+            clear_pending()
+        return None
+    return browser if browser.user_data_dir == user_data_dir else None
+
+
+def read_markers(directory: Path = MARKER_DIR) -> list[tuple[str, float]]:
+    try:
+        return [(entry.name, entry.stat().st_mtime) for entry in directory.iterdir() if entry.is_file()]
+    except OSError:
+        return []
+
+
+def claude_chrome_workers() -> list[str]:
+    out = run(["ps", "-A", "-o", "pid=,args="]) or ""
+    return [line.strip()[:120] for line in out.splitlines() if CLAUDE_CHROME.search(line)]
+
+
+def agents_busy(now: float) -> Optional[str]:
+    markers = fresh_markers(read_markers(), now)
+    if markers:
+        return "Terra marked Chrome in use: " + ", ".join(sorted(markers))
+    workers = claude_chrome_workers()
+    if workers:
+        return f"claude-chrome worker running: {workers[0]}"
+    return None
+
+
+def busctl_json(*args: str) -> Optional[dict]:
+    out = run(["busctl", "--user", "--json=short", *args], timeout=5)
+    try:
+        return json.loads(out) if out else None
+    except ValueError:
+        return None
+
+
+def linux_away(now: float) -> tuple[Optional[bool], Optional[float], str]:
+    """(locked, idle seconds or a lower bound, sources). KDE Wayland has no idle-time
+    query, so the visual screensaver's start is used as a lower bound."""
+    locked: Optional[bool] = None
+    idles: list[float] = []
+    sources: list[str] = []
+    active = busctl_json("call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                         "org.freedesktop.ScreenSaver", "GetActive")
+    if active is not None:
+        locked = bool(active["data"][0])
+        sources.append(f"ScreenSaver.GetActive={locked}")
+    session = (run(["loginctl", "show-user", str(os.getuid()), "-p", "Display", "--value"]) or "").strip()
+    if session:
+        props = dict(line.split("=", 1) for line in (run(["loginctl", "show-session", session, "-p",
+                     "LockedHint", "-p", "IdleHint", "-p", "IdleSinceHint"]) or "").splitlines() if "=" in line)
+        if props.get("LockedHint") == "yes":
+            locked = True
+        if props.get("IdleHint") == "yes" and props.get("IdleSinceHint", "0").isdigit():
+            idles.append(now - int(props["IdleSinceHint"]) / 1e6)
+        sources.append(f"logind LockedHint={props.get('LockedHint')} IdleHint={props.get('IdleHint')}")
+    x11 = busctl_json("call", "org.freedesktop.ScreenSaver", "/ScreenSaver",
+                      "org.freedesktop.ScreenSaver", "GetSessionIdleTime")
+    if x11 is not None:
+        idles.append(x11["data"][0] / 1000)
+        sources.append("ScreenSaver.GetSessionIdleTime")
+    status = busctl_json("call", IDLE_STATUS[0], IDLE_STATUS[1], "org.freedesktop.DBus.Properties",
+                         "GetAll", "s", IDLE_STATUS[2])
+    if status is not None:
+        props = {key: value["data"] for key, value in status["data"][0].items()}
+        state, since, timeout = props.get("State"), props.get("RunningSince", 0), props.get("ScreensaverTimeout", 0)
+        if state == "running" and since > 0:
+            # Input dismisses the screensaver, so the user has been idle at least this long.
+            idles.append(now - since + timeout)
+        sources.append(f"screensaver State={state}")
+    return locked, (max(idles) if idles else None), "; ".join(sources) or "no idle source"
+
+
+def mac_away() -> tuple[Optional[bool], Optional[float], str]:
+    locked: Optional[bool] = None
+    idle: Optional[float] = None
+    out = run(["ioreg", "-c", "IOHIDSystem", "-d", "4"]) or ""
+    match = re.search(r'"HIDIdleTime" = (\d+)', out)
+    if match:
+        idle = int(match.group(1)) / 1e9
+    raw = run(["ioreg", "-n", "Root", "-d1", "-a"])
+    if raw:
+        try:
+            users = plistlib.loads(raw.encode()).get("IOConsoleUsers", [])
+            mine = [u for u in users if u.get("kCGSSessionUserIDKey") == os.getuid()]
+            locked = any(u.get("CGSSessionScreenIsLocked") for u in mine)
+        except (plistlib.InvalidFileException, ValueError, AttributeError):
+            pass
+    return locked, idle, "ioreg HIDIdleTime, IOConsoleUsers"
+
+
+def user_away(now: float, platform: str = sys.platform) -> tuple[bool, str]:
+    locked, idle, sources = mac_away() if platform == "darwin" else linux_away(now)
+    ok, reason = away_reason(locked, idle)
+    return ok, f"{reason} ({sources})"
+
+
+def session_env() -> dict[str, str]:
+    env = {name: os.environ[name] for name in SESSION_ENV if os.environ.get(name)}
+    for line in (run(["systemctl", "--user", "show-environment"], timeout=5) or "").splitlines():
+        name, _, value = line.partition("=")
+        if name in SESSION_ENV and value:
+            env[name] = value
+    return env
+
+
+# ---------------------------------------------------------------- evaluate
+
+@dataclass
+class Decision:
+    relaunch: bool
+    checks: list[tuple[str, bool, str]]
+    browser: Optional[Browser] = None
+
+    @property
+    def reason(self) -> str:
+        failed = [f"{name}: {detail}" for name, ok, detail in self.checks if not ok]
+        return failed[0] if failed else "all conditions hold"
+
+
+def evaluate(now: dt.datetime, user_data_dir: Path, platform: str = sys.platform,
+             full: bool = False, anytime: bool = False) -> Decision:
+    """Check each condition in order; stop at the first failure unless full.
+    anytime (--now) skips only the window check."""
+    checks: list[tuple[str, bool, str]] = []
+    browser = None
+
+    def done() -> bool:
+        return not full and not checks[-1][1]
+
+    if anytime:
+        checks.append(("window", True, now.strftime("%H:%M local, --now: window not checked")))
+    else:
+        checks.append(("window", in_window(now), now.strftime("%H:%M local, window %%02d:00-%%02d:00")
+                       % WINDOW_HOURS))
+    if done():
+        return Decision(False, checks)
+    browser, why = find_browser(user_data_dir, platform)
+    pending = load_pending(user_data_dir, now.timestamp(), clean=not full)
+    if browser and pending and pending.pid == browser.pid:
+        # An earlier run already sent this Chrome its one graceful quit; Chrome
+        # treats a second SIGTERM as a hard kill, so wait for it to exit.
+        checks.append(("outdated", False, f"already asked pid {browser.pid} to quit; waiting for it to exit"))
+    elif browser:
+        if pending and not full:
+            clear_pending()  # Chrome was started again since; nothing left to do
+        outdated = is_outdated(browser.installed_version, browser.running_version)
+        checks.append(("outdated", outdated, f"running {browser.running_version}, installed "
+                       f"{browser.installed_version} (pid {browser.pid})"))
+    elif pending and not pid_alive(pending.pid) and (lock_pid(user_data_dir) is None
+                                                     or not pid_alive(lock_pid(user_data_dir))):
+        browser = pending
+        checks.append(("outdated", True, f"Chrome {pending.running_version} (pid {pending.pid}) quit after "
+                       "an earlier relaunch gave up waiting; relaunch pending"))
+    else:
+        checks.append(("outdated", False, why))
+    if done():
+        return Decision(False, checks, browser)
+    if platform != "darwin":
+        # apt replaces Chrome's files while it installs; don't start a half-installed one.
+        apt = [line.strip()[:80] for line in (run(["ps", "-A", "-o", "args="]) or "").splitlines()
+               if APT_RUNNING.search(line)]
+        checks.append(("packages", not apt, f"running: {apt[0]}" if apt else "no package install running"))
+    if done():
+        return Decision(False, checks, browser)
+    busy = agents_busy(now.timestamp())
+    checks.append(("agents", busy is None, busy or "no agent is using Chrome"))
+    if done():
+        return Decision(False, checks, browser)
+    ok, detail = user_away(now.timestamp(), platform)
+    checks.append(("away", ok, detail))
+    if platform != "darwin" and not ({"DISPLAY", "WAYLAND_DISPLAY"} & set(session_env())):
+        checks.append(("session", False, "no graphical session to relaunch Chrome into"))
+    return Decision(all(ok for _, ok, _ in checks), checks, browser)
+
+
+# ---------------------------------------------------------------- relaunch
+
+def linux_launch_command(browser: Browser, unit: str) -> list[str]:
+    """A transient user unit, so Chrome outlives this oneshot service's cgroup."""
+    launcher = next((path for path in LINUX_LAUNCHERS if os.path.exists(path)), LINUX_CHROME)
+    env = {k: v for k, v in browser.env.items() if k not in DROP_ENV and "\n" not in v}
+    env.update(session_env())
+    setenv = [f"--setenv={name}={value}" for name, value in sorted(env.items())]
+    args = [a for a in browser.args if not a.startswith("--user-data-dir=")]
+    if browser.user_data_dir != default_user_data_dir("linux"):
+        args.append(f"--user-data-dir={browser.user_data_dir}")  # never fall back to the default profile
+    # ExitType=cgroup, like KDE's app units: the unit lives until its last process exits, so
+    # a Chrome that Chrome itself relaunches (chrome://restart) isn't killed with the old one.
+    return ["systemd-run", "--user", f"--unit={unit}", "--slice=app.slice", "--collect", "--quiet",
+            "--property=Type=exec", "--property=ExitType=cgroup", *setenv, "--", launcher, *args,
+            "--restore-last-session"]
+
+
+def mac_launch_command(browser: Browser) -> list[str]:
+    extra = [] if browser.user_data_dir == default_user_data_dir("darwin") else \
+        [f"--user-data-dir={browser.user_data_dir}"]
+    return ["open", "-n", "-a", MAC_APP, "--args", *extra, "--restore-last-session"]
+
+
+def request_quit(pid: int, platform: str = sys.platform) -> str:
+    """Ask the exact browser process to quit, the way a user would. Never SIGKILL."""
+    if platform == "darwin":
+        # A quit event to this pid only (by name could hit the agents' Chrome).
+        script = ("ObjC.import('AppKit'); var app = $.NSRunningApplication."
+                  f"runningApplicationWithProcessIdentifier({int(pid)}); app.isNil() ? 'gone' : "
+                  "(app.terminate ? 'asked' : 'refused')")
+        out = run(["osascript", "-l", "JavaScript", "-e", script], timeout=30)
+        if out and out.strip() in ("asked", "gone"):
+            return "quit event"
+        # Chrome treats SIGTERM as a normal quit on macOS too.
+    os.kill(pid, signal.SIGTERM)
+    return "SIGTERM"
+
+
+def mark_restarted(user_data_dir: Path) -> None:
+    """Set Local State's was.restarted, as Chrome's own "Relaunch to update" does. Without it,
+    a Chrome with several profiles opens the profile picker instead of restoring them all.
+    Only called once Chrome has exited; Chrome clears the flag when it starts."""
+    path = user_data_dir / "Local State"
+    state = json.loads(path.read_text())
+    state.setdefault("was", {})["restarted"] = True
+    tmp = path.with_name(path.name + ".chrome-relaunch.tmp")
+    tmp.write_text(json.dumps(state))
+    os.chmod(tmp, path.stat().st_mode & 0o777)
+    os.replace(tmp, path)
+
+
+def write_relaunching() -> None:
+    RELAUNCHING.parent.mkdir(parents=True, exist_ok=True)
+    RELAUNCHING.write_text(f"{os.getpid()} {time.time():.0f}\n")
+
+
+def relaunch(browser: Browser, log: Callable[[str], None], *, platform: str = sys.platform,
+             quit_: Callable[[int], str] = None, alive: Callable[[int], bool] = pid_alive,
+             launch: Callable[[list[str]], bool] = None, busy: Callable[[], Optional[str]] = None,
+             sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+             quit_timeout: float = QUIT_TIMEOUT, start_timeout: float = START_TIMEOUT) -> bool:
+    quit_ = quit_ or (lambda pid: request_quit(pid, platform))
+    launch = launch or (lambda cmd: run(cmd, timeout=30) is not None)
+    busy = busy or (lambda: agents_busy(time.time()))
+    if platform == "darwin":
+        command = mac_launch_command(browser)
+    else:
+        command = linux_launch_command(browser, f"chrome-relaunched-{int(time.time())}")
+    write_relaunching()
+    try:
+        # A worker that started after the checks has its marker by now.
+        reason = busy()
+        if reason:
+            log(f"skip: {reason} (after marking relaunch)")
+            return False
+        if browser.pending:
+            log(f"Chrome {browser.running_version} (pid {browser.pid}) quit after an earlier give-up; relaunching")
+        else:
+            save_pending(browser, time.time())  # kept until Chrome is back
+            how = quit_(browser.pid)
+            log(f"asked Chrome {browser.running_version} (pid {browser.pid}) to quit by {how}")
+            deadline = clock() + quit_timeout
+            while alive(browser.pid):
+                if clock() >= deadline:
+                    log(f"gave up: Chrome pid {browser.pid} did not exit within {quit_timeout:.0f} s; left it "
+                        "running (never force-killed); a later run relaunches it if it quits within 3 h")
+                    return False
+                sleep(1)
+        try:
+            mark_restarted(browser.user_data_dir)
+        except (OSError, ValueError, AttributeError) as error:
+            log(f"warning: couldn't mark Local State as restarted ({error}); Chrome may open its profile picker")
+        if not launch(command):
+            log("error: relaunch command failed: " + " ".join(command[:2] + command[-3:]))
+            return False
+        deadline = clock() + start_timeout
+        while True:
+            pid = lock_pid(browser.user_data_dir)
+            if pid and pid != browser.pid and alive(pid):
+                log(f"relaunched Chrome {installed_version(platform)} as pid {pid} with --restore-last-session")
+                clear_pending()
+                return True
+            if clock() >= deadline:
+                log(f"error: Chrome did not come back within {start_timeout:.0f} s")
+                return False
+            sleep(1)
+    finally:
+        try:
+            RELAUNCHING.unlink()
+        except FileNotFoundError:
+            pass
+
+
+# ---------------------------------------------------------------- install
+
+TIMER = f"""[Unit]
+Description=Relaunch Chrome onto its installed version overnight when quiet
+
+[Timer]
+OnCalendar=*-*-* 03,04:00,15,30,45:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+"""
+
+SERVICE = f"""[Unit]
+Description=Relaunch Chrome onto its installed version when quiet
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/{LABEL}
+"""
+
+
+def mac_plist(program: str) -> dict:
+    return {
+        "Label": MAC_LABEL,
+        "ProgramArguments": [program],
+        "StartCalendarInterval": [{"Hour": h, "Minute": m} for h in (3, 4) for m in (0, 15, 30, 45)],
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "LimitLoadToSessionType": "Aqua",
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": str(HOME / ".cache/chrome-relaunch/launchd.err"),
+    }
+
+
+def write_if_changed(path: Path, data: bytes) -> bool:
+    try:
+        if path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return True
+
+
+def install(platform: str = sys.platform) -> int:
+    # Only touch the service manager for the account's real HOME (tests use a fake one).
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir) == HOME
+    if platform == "darwin":
+        plist = HOME / f"Library/LaunchAgents/{MAC_LABEL}.plist"
+        (HOME / ".cache/chrome-relaunch").mkdir(parents=True, exist_ok=True)  # launchd's stderr path
+        changed = write_if_changed(plist, plistlib.dumps(mac_plist(str(HOME / ".local/bin" / LABEL))))
+        if not real_home:
+            print(f"wrote {plist} (not loaded: HOME is not the account's home)")
+            return 0
+        domain = f"gui/{os.getuid()}"
+        loaded = run(["launchctl", "print", f"{domain}/{MAC_LABEL}"]) is not None
+        if loaded and changed:
+            subprocess.run(["launchctl", "bootout", f"{domain}/{MAC_LABEL}"], capture_output=True)
+            loaded = False
+        if not loaded:
+            result = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+            if result.returncode:
+                print(f"error: launchctl bootstrap failed: {result.stderr.strip()}", file=sys.stderr)
+                return 1
+        print(f"{'loaded' if changed or not loaded else 'ok'} {plist}")
+        return 0
+    units = HOME / ".config/systemd/user"
+    changed = write_if_changed(units / f"{LABEL}.service", SERVICE.encode())
+    changed = write_if_changed(units / f"{LABEL}.timer", TIMER.encode()) or changed
+    if not real_home:
+        print(f"wrote {units}/{LABEL}.timer (not enabled: HOME is not the account's home)")
+        return 0
+    if not shutil.which("systemctl"):
+        print("error: systemctl not found", file=sys.stderr)
+        return 1
+    if changed:
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    enabled = run(["systemctl", "--user", "is-enabled", f"{LABEL}.timer"])
+    active = run(["systemctl", "--user", "is-active", f"{LABEL}.timer"])
+    if changed or not enabled or not active:
+        result = subprocess.run(["systemctl", "--user", "enable", "--now", f"{LABEL}.timer"],
+                                capture_output=True, text=True)
+        if result.returncode:
+            print(f"error: enabling {LABEL}.timer failed: {result.stderr.strip()}", file=sys.stderr)
+            return 1
+        print(f"enabled {units}/{LABEL}.timer")
+    else:
+        print(f"ok {units}/{LABEL}.timer")
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+def make_logger(echo: bool, prefix: str = "") -> Callable[[str], None]:
+    def log(message: str) -> None:
+        line = f"{dt.datetime.now().astimezone().isoformat(timespec='seconds')} {prefix}{message}"
+        if echo:
+            print(line)
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass
+    return log
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--check", action="store_true", help="print every condition and the decision; change nothing")
+    parser.add_argument("--dry-run", action="store_true", help="decide and log, but don't relaunch")
+    parser.add_argument("--now", action="store_true", help="skip only the overnight window check")
+    parser.add_argument("--install", action="store_true", help="install and enable the timer or LaunchAgent")
+    parser.add_argument("--user-data-dir", type=Path, default=None, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.install:
+        return install()
+    user_data_dir = args.user_data_dir or default_user_data_dir()
+    now = dt.datetime.now().astimezone()
+    decision = evaluate(now, user_data_dir, full=args.check, anytime=args.now)
+    if args.check:
+        for name, ok, detail in decision.checks:
+            print(f"{'ok  ' if ok else 'SKIP'} {name:9} {detail}")
+        print(f"decision: {'relaunch' if decision.relaunch else 'skip'}")
+        return 0
+    log = make_logger(echo=sys.stdout.isatty() or args.now, prefix="--now: " if args.now else "")
+    if not decision.relaunch:
+        log(f"skip: {decision.reason}")
+        return 0
+    if args.dry_run:
+        log("dry run: would relaunch Chrome now")
+        return 0
+    relaunch(decision.browser, log)  # every outcome is logged
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

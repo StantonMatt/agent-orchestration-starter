@@ -3,118 +3,91 @@ name: review-fix-loop
 description: Scope and preflight uncommitted changes, review and fix within a bounded round budget, and reach an explicit approved outcome before committing or pushing. Use before publishing task changes or when asked to review and repair uncommitted changes.
 ---
 
-# Review fix loop
+# Review Fix Loop
 
-The implementation agent owns scope, fixes, verification, the ledger and outcome. Reviewers stay read-only and never launch agents or this loop. Only **approved** permits an otherwise-authorized commit or push.
+The implementation agent owns scope, fixes, verification, the ledger and the outcome. Reviewers stay read-only and never launch agents or this loop. Only **approved** permits an otherwise-authorized commit or push.
 
-Invoke `/review-fix-loop` in Claude Code or use this skill in Codex CLI, optionally `serial` or `parallel`. These are agent preferences, not script flags. `serial` disables advisory and fix workers; an independent reviewer is still required. `/path/to/review-fix-loop` below means this skill's installed base directory.
+Invocation: `$review-fix-loop` (Codex) or `/review-fix-loop` (Claude Code), optionally `serial` or `parallel`. These are agent preferences, not helper flags. `serial` disables advisory and fix workers; an independent reviewer is still required. `/path/to/review-fix-loop` means this skill's base directory.
 
 ## Budget and grades
 
-- Default: **3 rounds total**. If round 3 ends with an evidenced blocker or should, extend to **5** yourself when more rounds are likely to resolve it. Never extend a presentation-only change (layout, styling or copy on existing screens, with no data, permission or money logic) past round 3; what is still open then follows [Outcomes and report](#outcomes-and-report). The user may request more. Execution failures are not completed rounds; retain the budget and ledger when retrying.
-- Stop early at an approved round with only nits. Declined nits and comment/doc/format-only fixes need no new round.
-- **blocker:** the intended case is wrong. **should:** a real bug callers will hit within intent. Security or data-loss defects in changed behavior are at least should. **nit:** everything else.
-- Re-grade findings yourself. Decline nits by default. Another path, a rare case or a small cost is a nit, subject to the security/data-loss floor. Missing tests are a nit unless a change to money, auth or writes has none.
+- Default: **3 rounds total**. If round 3 ends with a blocker or should still open with evidence, decide yourself whether to extend to **5**: extend when more rounds are likely to resolve it, and do not ask the user first. Never extend a presentation-only change (layout, styling or copy on existing screens, with no data, permission or money logic) past round 3; what is still open after it follows "Outcomes and report". The user can also ask for more rounds. Execution failures are not completed review rounds; retain the budget and ledger when retrying.
+- Stop early when a round returns only nits. Declined nits and comment/doc/format-only fixes need no new round.
+- **blocker:** the intended case is wrong. **should:** a real bug callers will hit within the intent; security or data-loss defects in the changed behavior are at least should. **nit:** everything else.
+- Re-grade every finding yourself. Another path, a rare case, a small cost or a missing test is a nit, whatever label it arrived with; the security/data-loss floor still applies, and so does a missing test for a change to money, auth or data writes that has none.
+- Decline nits by default and list them as follow-ups; fix one only when it is a one-line, obviously right change. Follow "Build lean" in `~/.claude/AGENTS.md`.
 
 ## Reviewer route
 
-Use the active setup selected in the global instructions (`~/.claude/CLAUDE.md`, or `~/.codex/AGENTS.md` for a Codex main session):
+Read [references/reviewer-runtimes.md](references/reviewer-runtimes.md) for commands, round context, native prompts and failure handling.
 
-- **Codex + Claude** and **Claude only** use a fresh read-only
-  `claude-opus-5-5` at high. Follow [Opus review](references/native-reviewer.md).
-- **Codex only** uses a fresh read-only `gpt-6.3-astra` at high through
-  [Codex review](references/codex-reviewer.md).
+Use the CLI helper for each fresh read-only Opus pass. The helper checks fingerprints before and after, holds a slot and manages cleanup. Use its snapshot route with a fresh Opus reviewer where the CLI lacks Claude access. In confirmed Codex only mode use the helper's explicit `--codex-only` route. Never change providers when the user required a specific reviewer. Treat any unavailable required selection as blocked.
 
-After a confirmed quota failure triggers a setup switch, repeat the same
-round with a fresh reviewer and fingerprints under the new setup. Keep
-the ledger and budget. An explicitly required reviewer remains mandatory.
-Report unavailable required routes as blocked. Never substitute your own
-review, switch to evade findings or count a failed pass as approval.
-
-## T3 runtime
-
-Read [T3 review runtime](references/t3-runtime.md). Use the CLI for each
-authoritative review. Delegated advisory reviews cannot approve the loop.
-Keep the same scope, stable-tree checks, ledger and budget.
+Never switch routes to evade findings, stale inputs (code `3`), stalls (code `5`) or other execution failures. Never substitute your own review.
 
 ## Scope and preflight
 
-Start with `git status --short`. State what the user asked for and the scope limits in 1–2 sentences. Do not present implementation choices as user requirements. Record covering checks and missing or pre-failing checks in a round-1 brief outside the repo. Estimate all staged, unstaged and untracked non-ignored changes:
+Start with `git status --short`. State intended behavior and out-of-scope work in 1–2 sentences, in terms of what the user asked for and the real constraints. Never call a design choice intended or fine unless the user said so. Record covering checks and any missing or pre-failing checks in a round-1 brief outside the repo. Estimate the whole uncommitted scope:
 
 ```bash
-python3 /path/to/review-fix-loop/scripts/tree_fingerprint.py --repo /path/to/repo estimate
+python3 /path/to/review-fix-loop/scripts/run_review_pass.py --repo /path/to/repo --estimate-only
 ```
 
-Read errors, file paths, added/removed lines and binary-file counts. Staged and unstaged line counts are summed, so a staged edit undone in the working tree still counts. Classify production/test paths yourself. About 500 production or 1,200 total changed lines warns; about 800 production or 1,500 total deserves closer attention. These are reviewability signals, not gates. Explain why the coherent authorized change is reviewable. Never stash, discard, commit or mechanically split the user's tree to meet a count. Ask only if scope or authorization is unclear.
+Inspect errors, files, production/test lines and warnings. About 500 production or 1,200 total changed lines warns; about 800 production or 1,500 total deserves closer attention. These are reviewability signals, not gates. Explain why the coherent authorized change is reviewable; never stash, discard, commit or mechanically split the user's tree to meet a count. Ask only if scope or authorization is unclear.
 
-Round 1 covers the **whole staged, unstaged and untracked diff**, including interactions. Disclose unrelated changes and preserve them. Scope errors do not prove a small or approved diff. Complete applicable tests and relevant integration/browser checks first. For changed writes, complete [mutation and cache preflight](references/mutation-preflight.md); refresh affected decisions after fixes.
+Round 1 covers the **whole staged, unstaged and untracked tree**, including interactions; disclose unrelated changes and preserve them. Scope errors are not evidence of a small or approved diff. Before review, complete focused checks for touched code and relevant browser or narrow-screen checks CI cannot cover. CI-covered full suites, e2e batches and evals are not prerequisites for review: push the reviewed change, let CI on the pushed branch run them, and merge only once CI is green. See "Review before publishing code" and "Heavy jobs" in `~/.claude/AGENTS.md` for local exceptions. For changed writes, complete [mutation and cache preflight](references/mutation-preflight.md); refresh affected decisions after fixes.
 
-For a large change (about 800 production or 1,500 total changed lines), run a read-only advisory sweep before round 1 unless the user asked for `serial`. It is optional for smaller multi-area changes or changes touching auth, permissions, security, money or migrations. Follow [parallel-work](references/parallel-work.md), validate centrally and integrate minimal fixes before authoritative round 1. No later trickle sweeps.
+For a large change (about 800 production or 1,500 total changed lines), run a round-1 read-only advisory sweep, unless the user asked for `serial`; later rounds review only deltas, so the sweep is the change's second full look. For a smaller change spanning several areas or touching auth, permissions, security, money or data migrations, the sweep is optional. Read [references/parallel-work.md](references/parallel-work.md), validate centrally, and integrate minimal fixes before authoritative round 1. No later trickle sweeps.
 
 ## Rounds and ledger
 
-1. Keep the brief, snapshots, reports and ledger outside the repo under `~/.cache/agent-scratch/<project>/reviews/`. Ledger entries have stable ids (`S1`, `S2`, …), round, reviewer and implementer grades, claim, evidence, replies, open/resolved status and outcome: `fixed`, `disagree: <evidence>` or `declined: <one line>`. Declined or disputed items return only with new evidence.
-2. Freeze writers. Capture the fingerprint and save enough diff/content evidence to compare the next round with this reviewed tree. Round 1 gets a fresh reviewer with the brief and policy, without implementation conversation or advisory history.
-3. Read the whole final report. Verify the after-fingerprint and validate every finding. Re-grade, fix agreed issues and update the ledger. Disagree with evidence. An item still disputed after two evidence-based replies across rounds goes to [tiebreak](#tiebreak).
-4. Prefer deleting or narrowing over new locks, caches, helpers or options. Fix the described case; fix siblings only when the same defect is in **changed code**. Add one focused regression only when intent needs it. Decline out-of-scope work or nits in one line and list follow-ups. Scoped fix workers use [delegate-work](../delegate-work/SKILL.md).
-5. Run affected checks and the scope estimate again, including untracked files. Cut review-driven growth first; reassess before adding machinery. From round 2, compare with round 1's size: growth is too much when production lines grew by at least half of round 1's and at least 100, or total changed lines at least doubled and grew by at least 300. Then cut review-driven growth and re-measure; if it is still too much, don't start another round or extend the budget: the outcome is needs user, with round-1 and current sizes and the findings that drove the growth.
-6. Start another round within budget for open blockers or shoulds and for behavior changes. Declined nits and comment, documentation or formatting changes need none. For about 100 changed production lines or fewer with no first-round blocker, a narrow should-fix needs no new round if you verify it with a reproduction or focused test and record that in the ledger.
-7. Rounds 2+ use a new reviewer with the round-1 brief, ledger and exact delta since the **previous reviewed tree**, including staged-only and untracked changes. Review open ids and changed code only. Mark every old id resolved or still open. New findings must be in changed code; read surrounding context as needed and review nested fallback paths fully. Never resume a reviewer with SendMessage.
+1. Keep a ledger **outside the repo**, in the review output directory: stable id (`S1`, `S2`, …), round, reviewer severity, implementer severity, outcome (`fixed`, `disagree: <evidence>`, or `declined: <one line>`). Retain claims, evidence, replies and open/resolved status. Declined or disputed items may be raised again only with new evidence.
+2. Freeze the tree. Round 1 uses a **new reviewer with no history**, given the intent/scope/checks brief and policy below. Save its reviewed-tree state and complete final message.
+3. Validate before/after fingerprints and each finding, rerunning any reproduction the reviewer gave; one that does not show the failure is evidence to disagree. Fix only what you agree with; re-grade and update the ledger. Disagree with evidence, never just to end the loop. An item still disputed after two replies goes to a [tiebreak](#tiebreak), not to the user.
+4. Prefer deleting or narrowing over new locks, caches, helpers or options. Fix the case that happened; fix a sibling only when the same defect is in **changed code**. Add one focused test that fails without the fix only when the intent needs it. Decline out-of-scope work or nits in one line and list them as follow-ups.
+5. Run affected checks, `git diff --shortstat`, and count untracked files/lines as well. From round 2 the helper reports `review_growth` against round 1. When it is exceeded, cut review-driven growth first, then re-measure with `--estimate-only` against `round_one_size` in the previous review state. If it still exceeds, don't start another round or extend the budget: the outcome is needs user, showing round-1 and current sizes and the findings that drove the growth.
+6. Start another round only within budget when a blocker/should is open, behavior changed, or approval does not cover the current behavior diff. Comment/doc/format-only fixes and declined nits need none. Neither does a change of about 100 changed production lines or fewer whose round 1 found no blocker, when each should-fix stays within its finding and you verify it by rerunning its reproduction or focused test; record that in the ledger.
+7. Rounds 2+ use a **new reviewer process/agent, never resumed**. Send the round-1 brief, ledger, and delta since the **previous reviewed tree**. Check open ids and changed code only; mark every old id `resolved` or `still open: <reason>`. New findings must be in changed code. Read surrounding context as needed; nested repo/submodule fallback paths are reviewed fully. Freeze and fingerprint every round.
 
-## Review policy
+## Review policy (both routes, every round)
 
-Hold to the smallest change. Flag code, tests or guards intent does not need. Skip style unless it hides a bug. Use the grades above. For blockers and shoulds, quote the reproduction and output or trace the exact code path and say why a reproduction was unavailable. Report every finding within the round's scope with concrete evidence and state incomplete coverage. Required output:
+Hold to the smallest change. Flag code, tests or guards the intent does not need; extra tests, defensive guards and new mechanisms are findings too. Don't ask for tests of rare paths or hypothetical cases; a missing test is a nit unless the change touches money, auth or data writes and has none. Skip style unless it hides a bug. Use the grades above and report every finding within the round's scope, with concrete evidence. For each blocker or should, run something that shows the failure (a test, script or command that cannot change review inputs) and quote the command and the part of its output that shows it; when nothing can be run, give the exact code path and say why. Required output:
 
 ```text
 VERDICT: APPROVE or VERDICT: CHANGES
 S<n> [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion>
 ```
 
-Choose one verdict on the first line. Keep stable ids; new ids follow the ledger's highest id. Rounds 2+ also mark old ids `S<n> resolved` or `S<n> still open: <reason>`. APPROVE means no open blocker/should; nits may accompany APPROVE.
+The first line must choose one verdict. Keep stable ids; new ids follow the ledger's highest id. Rounds 2+ also mark each old id `S<n> resolved` or `S<n> still open: <reason>`. APPROVE means no open blocker/should; nits can accompany APPROVE. State incomplete coverage explicitly.
 
 ## Stable-tree rule
 
-From before-fingerprint through after-fingerprint, no agent may edit, stage, generate, commit or delete review inputs. No fix workers may run. Concurrent verification requires isolated outputs, caches and databases. Run these exact commands on the same repo, retaining the captured digest outside it:
+From before-fingerprint through after-fingerprint, no agent may edit, stage, generate, commit or delete review inputs; no fix workers may run. Concurrent verification needs isolated outputs, caches and databases.
 
-```bash
-python3 /path/to/review-fix-loop/scripts/tree_fingerprint.py --repo /path/to/repo capture
-python3 /path/to/review-fix-loop/scripts/tree_fingerprint.py --repo /path/to/repo verify <captured-sha256>
-```
+Fingerprints cover repository identity, `HEAD`, staged/unstaged diffs and untracked contents, recursively including initialized submodules and untracked nested repositories. Ignored files are excluded. A changed or unreadable fingerprint invalidates the round regardless of verdict. Stop writers and rerun; repeated inability to freeze is an execution blocker. Fingerprints do not authorize concurrent writes.
 
-Verify immediately after review and again before applying fixes or starting the next round. Expected fixes then require a fresh capture. Unexpected changes invalidate the round: stop writers and repeat it. A changed or unreadable fingerprint invalidates any verdict; repeated inability to freeze is an execution blocker.
-
-The fingerprint covers repo identity, HEAD (or no commits), the index, changed tracked paths and untracked non-ignored paths, modes and bytes. Ignored files are excluded. The script does not change the worktree, index contents or refs. Git itself may still touch split-index timestamps or fetch missing objects in a partial clone. Paths marked assume-unchanged or skip-worktree are not checked; clear those flags before review. It refuses changed directories/special files rather than claiming recursive submodule or nested-repo coverage. Report that limitation; matching hashes do not excuse missing review coverage or authorize concurrent writes.
+The helper captures the working tree, including untracked files, via a temporary index in the output directory and loose Git objects. It never changes the real index, refs, stash or worktree. It retains the staged patch for index-only deltas and asks for full review of nested repository paths. See the runtime reference for native capture/verification.
 
 ## Tiebreak
 
-After two evidence-based replies fail to settle an item, use the active setup:
+When you and the reviewer still disagree about an item after two replies, consult the read-only Review tiebreaker (see Models in `~/.claude/CLAUDE.md`) once instead of asking the user. Use a new native `advisor` agent (Fable by default) with the Review tiebreaker effort from that table, or the Fable advisor route in the `delegate-work` T3 reference when you have no Agent tool; if Fable can't run, use `model: opus` at xhigh and say you fell back. In Codex only mode, use the Neon advisor route in the `delegate-work` T3 reference. Give it a neutral brief: the round-1 brief, the finding, both sides' arguments and evidence, and the relevant files. Ask which side is right and what grade the item deserves.
 
-- **Codex + Claude** and **Claude only** use a fresh read-only Fable 5.2
-  `advisor` at high. If unavailable, use Opus 5.5 at xhigh and disclose it.
-- **Codex only** uses a fresh read-only `gpt-6.3-astra` at xhigh with the
-  advisor role text.
+- **Sides with the reviewer:** the item takes the tiebreaker's grade; fix a blocker/should and review again within budget.
+- **Sides with you:** mark it `declined: tiebreak, <one line>` and list it with the downgraded findings in the report.
+- **Unclear ruling, or no tiebreaker can run:** needs user.
 
-Use [delegate-work](../delegate-work/SKILL.md) for the launch, including
-its T3 route where applicable.
-
-Give the tiebreaker the neutral round-1 brief, finding, both sides' arguments, evidence and relevant paths. Ask which side is right and what grade the item deserves. Weigh its evidence, not its authority.
-
-- **Clear ruling sides with the reviewer:** the item takes the tiebreaker's grade; fix a blocker/should and review again within budget.
-- **Clear ruling sides with you:** mark `declined: tiebreak, <one line>` and list the downgraded finding in the report.
-- **Unclear ruling or no tiebreaker can run:** needs user. Present the evidence; do not manufacture consensus.
-
-A tiebreak is not a round and cannot approve the loop. Its ruling stands unless new evidence appears.
+A tiebreak is not a review round and cannot approve the loop. The ruling stands unless new evidence appears.
 
 ## Outcomes and report
 
-Read the whole final message. Missing output, incomplete coverage, ambiguous text, execution failure or stale inputs cannot approve. Findings outrank clean-sounding prose; silence is not approval.
+Read the **whole** final message. The helper's `clean` flag is only a heuristic; missing output, incomplete coverage, ambiguous text, execution failure or stale inputs cannot approve. Findings outrank clean-sounding prose. Legacy unformatted output needs an unambiguous reviewer approval; do not infer it from silence.
 
-- **approved:** explicit reviewer APPROVE covers current behavior or the verified small-fix exception in step 6 applies. No blocker, should or concern of your own remains open.
-- **needs user:** unclear/unavailable tiebreak, budget ends with an open blocker/should, or review-driven growth is still too much after cutting. Show both sides in 2–3 lines each. A nits-only round without explicit approval also stops here. Do not commit or push.
-- **execution blocked:** review cannot complete validly. Report saved artifact paths, relevant error text and coverage limits. Do not commit or push.
+- **approved:** reviewer APPROVE covers the current behavior diff, or a small change's should-fixes were verified under Rounds step 6; either way no open blocker/should and no concern of your own. Comment/doc/format-only fixes and declined nits need no new round.
+- **needs user:** a tiebreak gives no clear ruling or cannot run, or the budget ends with a blocker/should open (after round 5, or after round 3 when you judged more rounds would not help), or `review_growth` still exceeds after cutting. Show both sides in 2–3 lines each and ask through the harness question tool (`AskUserQuestion` in Claude Code, `request_user_input` in Codex). Budget end is not approval; do not commit/push. If a nits-only round lacks approval, stop and report needs user rather than manufacturing approval or another round.
+- **execution blocked:** review cannot complete validly. Report events path, relevant error text and coverage limits; no commit/push.
 
-Report rounds, model, diff size before/after including untracked files, fixes, declines with reasons, validation and outcome. List downgraded or declined reviewer blocker/should findings first, with both grades and evidence. Give short milestone updates while agents run; use completion notifications, not polling.
+Report rounds, model, diff size before/after (including untracked), fixed and declined findings with reasons, validation and outcome. List first, under its own heading, every finding the reviewer graded blocker or should that you downgraded or declined, with both grades and your evidence; in a PR/MR, add those ids to the review line as `downgraded: S<ids>`. Reviews can take minutes: run in the background, retain the handle, wait for completion, and give short milestone updates.
 
-When filing or updating a pull/merge request, include actual values in this line. List every reviewer model used if the setup switched:
+When filing or updating a PR/MR on AGENTS.md's active host, include this exact line with actual values:
 
 `Reviewed with review-fix-loop: <N> rounds with <model>. Verdict: <approved | not approved — open: S<ids>>[; downgraded: S<ids>]`

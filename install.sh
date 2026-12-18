@@ -2,25 +2,35 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--codex] [--t3] [--with-hooks] [--with-heavy] [--dry-run]\n' "$0"
+  printf 'Usage: %s [--codex] [--t3 [--with-codex-rules]] [--with-hooks] [--with-heavy] [--with-op] [--with-kwin] [--dry-run]\n' "$0"
 }
 
 with_codex=false
 with_heavy=false
 with_hooks=false
 with_t3=false
+with_codex_rules=false
+with_op=false
+with_kwin=false
 dry_run=false
 for argument in "$@"; do
   case "$argument" in
     --codex) with_codex=true ;;
     --with-heavy) with_heavy=true ;;
     --with-hooks) with_hooks=true ;;
-    --t3) with_t3=true; with_codex=true; with_hooks=true ;;
+    --t3) with_t3=true; with_codex=true; with_hooks=true; with_heavy=true ;;
+    --with-codex-rules) with_codex_rules=true ;;
+    --with-op) with_op=true ;;
+    --with-kwin) with_kwin=true ;;
     --dry-run) dry_run=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; printf 'Unknown option: %s\n' "$argument" >&2; exit 2 ;;
   esac
 done
+if $with_codex_rules && ! $with_t3; then
+  printf '%s\n' '--with-codex-rules requires --t3' >&2
+  exit 2
+fi
 
 # Resolve script links without GNU-only readlink options.
 source_path=${BASH_SOURCE[0]}
@@ -50,6 +60,12 @@ add_mapping() {
 }
 
 add_mapping instructions/CLAUDE.md .claude/CLAUDE.md
+add_mapping instructions/AGENTS.md .claude/AGENTS.md
+add_mapping instructions .claude/agent-instructions
+# CLI workers and reviewers load these directly even without hook registration.
+add_mapping hooks/agent_slot.py .claude/hooks/agent_slot.py
+add_mapping hooks/orchestration_mode.py .claude/hooks/orchestration_mode.py
+sources_check=("$repo_dir/instructions/modes/astra-led.md")
 for agent in scout worker designer advisor reviewer; do
   add_mapping "agents/$agent.md" ".claude/agents/$agent.md"
 done
@@ -63,31 +79,69 @@ fi
 for skill_file in "${skill_files[@]}"; do
   skill_dir=${skill_file%/SKILL.md}
   skill_name=${skill_dir##*/}
+  if [[ "$skill_name" == unslop ]]; then
+    $with_codex && add_mapping skills/unslop .codex/skills/unslop
+    continue
+  fi
   add_mapping "skills/$skill_name" ".claude/skills/$skill_name"
   if $with_codex; then
     add_mapping "skills/$skill_name" ".agents/skills/$skill_name"
   fi
 done
 if $with_codex; then
-  add_mapping instructions/CLAUDE.md .codex/AGENTS.md
+  add_mapping instructions/AGENTS.md .codex/AGENTS.md
 fi
 if $with_heavy; then
   add_mapping bin/heavy .local/bin/heavy
 fi
+if $with_op; then
+  add_mapping bin/op .local/bin/op
+  add_mapping bin/vault-meta .local/bin/vault-meta
+fi
+if $with_kwin; then
+  add_mapping config/kwin/agent-window-placement .local/share/kwin/scripts/agent-window-placement
+  sources_check+=("$repo_dir/config/kwin/install.sh")
+  for tool in kwriteconfig6 kreadconfig6 qdbus6; do
+    if ! $dry_run && ! command -v "$tool" >/dev/null; then
+      printf 'Missing KDE tool: %s\n' "$tool" >&2
+      exit 1
+    fi
+  done
+fi
 if $with_t3; then
-  add_mapping instructions/CLAUDE.md .t3/codex-home/AGENTS.md
-  add_mapping instructions/CLAUDE.md .gemini/GEMINI.md
+  add_mapping instructions/AGENTS.md .t3/codex-home/AGENTS.md
+  add_mapping instructions/AGENTS.md .gemini/GEMINI.md
+  for gemini_home in "$home_dir"/.t3/userdata/providers/antigravity/*/; do
+    add_mapping instructions/AGENTS.md "${gemini_home#"$home_dir"/}GEMINI.md"
+  done
+  for tool in mac-gui-run scratch-tidy chrome-relaunch-when-quiet chrome-show-window; do
+    add_mapping "bin/$tool" ".local/bin/$tool"
+  done
+  sources_check+=("$repo_dir/hooks/antigravity-hooks.json")
+fi
+if $with_codex_rules; then
+  rules="$home_dir/.t3/codex-home/rules"
+  if [[ -e "$rules" || -L "$rules" ]]; then
+    printf 'Keeping existing T3 rules at %s\n' "$rules"
+  elif [[ -d "$home_dir/.codex/rules" ]]; then
+    sources+=("$home_dir/.codex/rules")
+    destinations+=("$rules")
+  else
+    printf 'Missing local Codex rules directory\n' >&2
+    exit 1
+  fi
 fi
 if $with_hooks; then
-  for hook in background_job_guard.py orchestration_mode.py signin_handoff_check.py chrome_tab_cleanup_check.py; do
+  for hook in background_job_guard.py signin_handoff_check.py chrome_tab_cleanup_check.py \
+              secret_file_guard.py brief_signin_guard.py executor_call_guard.py antigravity_idle_stop.py tests; do
     add_mapping "hooks/$hook" ".claude/hooks/$hook"
   done
   # Configuration is merged, not symlinked over an existing settings file.
-  sources+=("$repo_dir/hooks/install_hooks.py" "$repo_dir/hooks/codex-hooks.json")
+  sources_check+=("$repo_dir/hooks/install_hooks.py" "$repo_dir/hooks/codex-hooks.json")
 fi
 
 # Validate every selected source and destination parent before changing HOME.
-for source_item in "${sources[@]}"; do
+for source_item in "${sources[@]}" "${sources_check[@]}"; do
   if [[ ! -e "$source_item" ]]; then
     printf 'Missing repo item: %s\n' "$source_item" >&2
     exit 1
@@ -173,4 +227,11 @@ done
 if $with_hooks; then
   $dry_run && hook_flags+=(--dry-run)
   python3 "$repo_dir/hooks/install_hooks.py" "${hook_flags[@]}"
+fi
+if $with_kwin; then
+  if $dry_run; then
+    printf 'would configure KWin window placement\n'
+  else
+    bash "$repo_dir/config/kwin/install.sh"
+  fi
 fi

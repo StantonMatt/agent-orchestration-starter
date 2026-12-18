@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Fix Loop"
+  short_description: "Review and fix with a fresh independent reviewer"
+  default_prompt: "Use $review-fix-loop to review and repair uncommitted changes, using the configured reviewer route, within the round budget and report approved, needs user, or execution blocked."

@@ -1,0 +1,10 @@
+{
+  "name": "agent-chrome-scripts",
+  "private": true,
+  "description": "Pinned Node dependencies for the agent Chrome MCP front, CDP proxy and vault sign-in. Installed into ~/.cache/agent-chrome/node/<lock hash> by agent_chrome.py.",
+  "type": "module",
+  "dependencies": {
+    "@playwright/mcp": "0.0.86",
+    "ws": "8.23.0"
+  }
+}

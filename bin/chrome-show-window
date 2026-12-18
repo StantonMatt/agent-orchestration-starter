@@ -1,0 +1,55 @@
+#!/bin/bash
+# chrome-show-window "<active tab title>": restore a minimized Chrome window on
+# the KDE desktop, without focusing it.
+#
+# KWin stops rendering a minimized window, so Terra's CDP clicks and screenshots
+# in the Agent Use window time out, and no CDP call can restore it (Wayland lets
+# only the compositor unminimize). KWin can't tell Chrome profiles apart, so the
+# window is picked by the title of its active tab (its caption), leaving the
+# user's other minimized windows alone. The agents' own Chrome (agent-chrome) is
+# never touched. Prints how many windows it restored.
+set -euo pipefail
+
+if (( $# != 1 )) || [[ -z $1 ]]; then
+  echo 'usage: chrome-show-window "<title of the active tab in the window>"' >&2
+  exit 2
+fi
+
+if [[ $(uname -s) != Linux ]] || ! command -v qdbus6 >/dev/null; then
+  echo 'chrome-show-window: needs the KDE desktop (qdbus6)' >&2
+  exit 2
+fi
+
+pids=()
+for pid in $(pgrep -x chrome || true); do
+  args=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || continue
+  [[ $args == *--type=* || $args == *"--user-data-dir=$HOME/.local/share/agent-chrome"* ]] && continue
+  pids+=("$pid")
+done
+if (( ${#pids[@]} == 0 )); then
+  echo 'chrome-show-window: Chrome is not running'
+  exit 0
+fi
+
+marker="chrome-show-window-$$"
+script=$(mktemp --suffix=.js)
+# KWin may run the script after run() returns, so unload it only on exit.
+trap 'qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$marker" >/dev/null 2>&1; rm -f "$script"' EXIT
+cat > "$script" <<EOF
+const pids = [$(IFS=,; echo "${pids[*]}")];
+const caption = $(python3 -c 'import json, sys; print(json.dumps(sys.argv[1] + " - "))' "$1");
+let restored = 0;
+for (const w of workspace.windowList()) {
+  if (pids.includes(w.pid) && w.minimized && String(w.caption).startsWith(caption)) { w.minimized = false; restored++; }
+}
+console.info('$marker ' + restored);
+EOF
+since=$(date '+%Y-%m-%d %H:%M:%S')
+id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$script" "$marker")
+qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  count=$(journalctl --user --since "$since" 2>/dev/null | grep -o "$marker [0-9]*" | tail -1 | cut -d' ' -f2 || true)
+  [[ -n $count ]] && { echo "chrome-show-window: restored $count window(s)"; exit 0; }
+  sleep 0.3
+done
+echo 'chrome-show-window: ran the KWin script; its result was not in the journal'

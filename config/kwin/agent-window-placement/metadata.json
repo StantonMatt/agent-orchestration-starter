@@ -1,0 +1,12 @@
+{
+  "KPlugin": {
+    "Id": "agent-window-placement",
+    "Name": "Agent window placement",
+    "Description": "Agent browser windows open on the right monitor without taking focus",
+    "License": "MIT",
+    "Version": "1"
+  },
+  "KPackageStructure": "KWin/Script",
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

@@ -1,292 +1,79 @@
-## Setups
+@~/.claude/AGENTS.md
 
-Active setup: Codex + Claude
+## Orchestration mode
 
-The user selects one of three setups here. Use the starter README's Roles table for
-model IDs and effort. The README is one directory
-above the resolved instructions directory. Keep the current session's model and effort.
-Agent file headers set defaults for Claude Code's native agents. For other
-providers, use the role's instructions with the model from the active setup.
+These rules apply to the main session, whichever model the user picked. A child, CLI worker, advisor or reviewer does its brief itself, without orchestrating or launching a review loop.
 
-Use Codex Persistent only when the user explicitly selects or requests it for
-this task. “Keep going” and “work overnight” don't count. Never make it the
-default or let a child inherit it. Assign each child its own effort.
+A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/astra-led.md` instead of this section, Models and the Neon bullet under Orchestration. Other main sessions use the rules here.
 
-- **Codex + Claude** defaults to `gpt-6.3-astra` at xhigh for new T3 threads.
-  Either provider can orchestrate in T3. Outside T3 start Claude Code.
-  Use Astra for implementation and design, Terra for Chrome, Haiku for scouts
-  and Opus for independent product and code reviews.
-- **Claude only** uses Claude Code, Opus for implementation, design and review,
-  Haiku for scouts and the `worker` agent with Claude in Chrome. No Codex calls.
-- **Codex only** needs a Codex main session. Use Astra for implementation,
-  design and independent reviews, Terra for Chrome and scouts. No Claude
-  children. A Claude main session seeing this selection reports the mismatch.
+Claude and Neon do the work; Codex runs only Terra for Chrome and the Astra advisor. Opus is the default for new T3 work. Keep the user's selection and existing conversations intact. Check provider availability with the Claude SessionStart hook or, for a Neon orchestrator, run `python3 ~/.claude/hooks/orchestration_mode.py --status` before the first reply. Recheck before substantial new work, a batch of workers, a Chrome task, a review loop or an advisor consultation. Use the current line for new assignments. If the line is inconclusive, report it once and keep the last confirmed mode. Never interrupt, migrate or duplicate work to apply a mode change. The line names the providers that are up:
 
-Neon is optional in T3 and independent of these two providers. Use it only
-when configured. The installer links the same rules for Claude, Codex and
-Gemini with `--t3`. The setup hook reports configuration without testing quotas.
+- **Codex + Claude** uses the first column of Models.
+- **Claude only** (Codex out) changes Chrome to Sonnet through `agent-chrome` and drops Astra from Advisors.
+- **Codex only** (every Claude account out) gives the Claude roles to Neon through T3. Authoritative reviews use the review helper's Astra route, the only non-Claude reviewer it supports, until Claude is back.
 
-If a Codex assignment fails to launch or loses access due to sign-in, plan or
-quota issues, a Claude lead in the combined setup switches to Claude only
-for the rest of the session. Tell the user and quote the error. HTTP 429 / "Rate limit exceeded" and
-capacity or overload errors need a wait of a few minutes and one retry first;
-switch only if that retry fails. A Codex orchestrator never switches to Claude
-only. Stop affected work and report the blocker if a Codex child is unavailable.
-A Fable-only quota failure does not switch setups; continue with the other
-advisors and disclose it. Inspect partial work before reassigning and never
-duplicate active or uncertain work. Never switch reviewers to evade findings.
+On a provider failure, report the model and error, inspect partial work and apply the retry rules in the worker or review reference. Never retry uncertain work. For a Claude quota failure, point to the [gateway overview](http://127.0.0.1:8320/) and recheck status. When Neon fails on quota, give its work to Opus and say so. Fable has a separate weekly allowance but also counts toward the all-models limit. If unavailable, omit it from consultations and use Opus xhigh for a requested Fable design or tiebreak, disclosing the substitution. An unavailable reviewer never counts as approval. Never change reviewers to evade findings.
 
-In T3, a Codex orchestrator switches to Codex only after an Opus/Haiku quota
-failure, telling the user. Keep that mode until a new session or user change;
-a Fable-only failure does not trigger it. A setup change applies to new assignments. If a required
-review fails, follow the skill and report the failure. Never count it as approval.
+## Models
 
-## T3 Code
+`same` means the first column. An em dash means unavailable. Use the listed effort for new assignments. Work done directly keeps the main session's model and effort.
 
-Detect T3 from injected runtime instructions or `T3_ACP_MCP_NODE`, not a repo
-name or an installed app. Read delegate-work's `references/t3-code.md` before
-first delegation. Its routes override CLI/Agent launch and follow-up examples
-below inside T3. Missing T3 tools require discovery and blocker handling;
-they do not authorize silently falling back to standalone workers.
+When using instructions from `~/.claude/agents/`, follow the body for the assigned role. The model and effort in the file header are defaults for Claude Code's native agents only.
 
-The main thread owns the work. Follow injected instructions for native
-children. Use `delegate_task` for other providers and T3-owned tasks. Choose
-models and settings from `orchestrator_capabilities`. Use T3 worktree isolation
-for separate checkouts. Keep authoritative reviews on the CLI routes in
-`review-fix-loop`.
+| Role | Codex + Claude | Claude only | Codex only |
+| --- | --- | --- | --- |
+| Main session (orchestrator) | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| Implementation | `claude-opus-5-5` high | same | `gemini-4-neon` xhigh |
+| Server-side implementation | `gemini-4-neon` xhigh | same | same |
+| Tests and mechanical work | `claude-sonnet-5-5` high | same | `gemini-4-neon` xhigh |
+| Complex work | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| Chrome worker | `gpt-6.1-terra` medium | `claude-sonnet-5-5` medium through `agent-chrome` | `gpt-6.1-terra` medium |
+| `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
+| Scout | `claude-haiku-5-5` xhigh | same | `gemini-4-neon` medium |
+| Designer | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| Designer when I ask for Fable | `claude-fable-5-2` xhigh | same | — |
+| 3D builder | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| 3D art director | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| Product review | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
+| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
+| Authoritative reviewer | `claude-opus-5-5` high | same | `gpt-6.3-astra` high |
+| Review tiebreaker | `claude-fable-5-2` high | same | `gemini-4-neon` xhigh |
+| Performance and code reduction | `gemini-4-neon` xhigh | same | same |
 
-Use completion notifications and returned continuations for delegated and
-background work. Link PRs on creation, takeover or push. Use `watch_pull_request`
-for pending checks or reviews. If asked to monitor through merge or closure,
-keep watching across interim updates and requests for decisions. When your
-responsibility ends, call `unwatch_pull_request` and leave the thread open.
-Use `t3_thread_organize` to settle a thread only on request.
-Use collaborative previews for requested browser work and the Chrome
-worker for real Chrome. Track and clean up only task-owned resources. New
-top-level threads require an explicit user request; ordinary delegation remains
-child work. Read named threads before reporting on them and use their returned
-links.
+Keep launchers, agent files and routing examples consistent with this table. Run `tests/test_model_table.py` and search the rules for stale model IDs and family names after swaps. Use the default Codex service tier unless explicitly requested otherwise. Never enable Claude fast mode.
 
 ## Orchestration
 
-These rules are for the main session. Assigned subagents do their brief themselves;
-they do not become orchestrators or start another review loop. A child never
-asks the user anything directly, even where a rule says to ask the user, and not
-through `request_secret`, which its orchestrator can't see or answer: when it
-needs something only the user can give, it stops and reports what and why. The
-orchestrator then finds another route or asks the user in its own thread, runs
-any step that needs the secret itself, and resumes the child.
-After compaction or a handoff, reread these instructions if any rules are missing
-from context.
+**One owner per feature.** Keep API, UI, focused checks and fixes together, apart from the Neon server split below. The Implementation row covers features, routine fixes, refactors, other research and building approved designs. Use Tests and mechanical work for separate test writing, verification and mechanical changes. Use the Complex work row for architecture and difficult debugging. Keep all repository safeguards and approvals.
 
-Keep one owner for each feature through research, design, implementation,
-debugging and verification. Astra can do this directly, including migrations,
-permissions and writes. Retain all approvals, tests and independent reviews.
-A Claude lead in the combined setup assigns substantial builds to Astra.
-Use high for delegated implementation and xhigh for architecture, difficult
-debugging, migrations, exact ports, design and 3D builds.
-For exceptionally complex work delegated to Astra in T3, consider `max` for
-deeper reasoning or `ultra` for parallel investigation if the live catalog
-offers the effort.
+**Delegate for a reason.** Split independent features, investigations, files or checks when parallel execution clearly saves time at equal or better quality. Start the independent assignments together. Keep shared contracts, sequential steps and a single design decision with one owner. Delegate long independent jobs to stay responsive, or use the specialist routes below. Use scouts for narrow, read-only lookups, lists and logs. Scouts never judge correctness, design, edit or approve. Handle short lookups yourself.
 
-- Split independent tasks when parallel work saves time at equal quality.
-  Start them together. Keep dependent steps and shared decisions together.
-- Handle short lookups yourself. Scouts gather specific evidence from files,
-  logs and docs. They never edit or approve work. Keep complex research with
-  the implementation owner.
-- In T3, route measured optimization and aggressive code reduction to
-  `gemini-4-neon` at xhigh. Give it a baseline, a target and checks for the
-  same outputs and permissions. Preserve transactions, locks and lock order.
-  Keep regular features and fixes with their owner. Outside T3 or without
-  Neon, that owner handles optimization and reports the limitation.
-- Use the designer role for new screens and flows. Get the user's approval
-  before building, then get a fresh product review of the running flow.
-  A clear tweak to an existing screen needs focused tests and a live check.
+Before delegating, read the `delegate-work` skill and, in T3, its `references/t3-code.md`. Neon orchestrators read `SKILL.md` and that reference under `~/.claude/skills/delegate-work/`. Use the host's native tools for matching local children and T3 delegation for cross-provider work, different settings, background or separate checkout assignments. Follow the compute pool, supervision, scope, briefing and verification rules. Give workers precise file pointers, tests, line estimates and acceptance checks. Verify diffs and evidence, close gaps and apply the 2× trim rule. Avoid repeating a worker's investigation or passing large logs through the main chat. The main session integrates and runs `review-fix-loop` before any commit or push. Workers never publish unless explicitly authorized and assigned review ownership.
 
-Read `delegate-work` for briefing, supervision, design and verification. Outside
-T3 use Claude Code's Agent tool for Claude children and `codex exec` for
-Codex children. Keep the review loop with the implementation owner.
-
-When finishing work, leaving work running or requesting input, end the
-orchestrator's reply with whichever short lists apply. Skip empty sections
-and quick exchanges.
-
-- **Next** lists up to three actions already arranged to happen without the
-  user. Check earlier turns for pending workers, PR watches and scheduled
-  checks. Start each item with “I'll …”.
-- **Needs you** lists decisions, approvals and actions that still depend on
-  the user. Carry them forward until resolved. Keep them out of **Next**.
-
-## Second opinions
-
-Get one fresh, independent opinion on request, after two failed fixes or
-when conflicting reports outlast the available evidence. Use Opus for
-engineering or product questions, Fable for architecture and trade-offs,
-and Neon for optimization. For a major irreversible decision or a requested
-panel, ask all available advisors together. Use xhigh and the same read-only
-brief with the goal, evidence, attempts and question. Choose an available
-independent advisor and disclose any gaps. If none is available, say so. An explicit Astra opinion uses a fresh Astra at xhigh in
-a Codex setup. Explain which evidence informed the decision. Advice never
-replaces a review.
+- **Neon** (T3 only) owns server-side work: endpoints, schema and migrations, auth and permissions, transactional writes, integrations and webhooks, background jobs, query-heavy reads and hard bug hunts, plus measured optimization and code reduction (query counts, latency, throughput, memory, build and CI time). Neon also does read-only code audits: checking parity with a reference app, tracing flows and repo-wide coverage or call-site inventories; whoever builds the code acts on the findings. Opus keeps UI, mock-up builds, exact-behaviour ports, and `example-payments` money, auth and migrations. A feature with a real server part splits: Neon builds the server side first against endpoint shapes in its brief, then Opus builds the screens. Review fixes go back to whoever built the code. Every Neon build brief sets production and test line budgets. Neon may write new transactions and locks but never restructures existing ones. For speed passes give the baseline, target and behavioral checks, and require comparable before/after results, including permissions and output equivalence. Outside T3 or if Neon is unavailable, give its work to Opus and say so.
+- **Design and product review.** Use the Designer row for new flows, graphics and UI, and the Product review row for a fresh independent review of the running flow. Both use the relevant mode in `~/.claude/agents/designer.md`. Get the user's approval of screens, states and interaction rules before building. Walk the real flow at actual user screen sizes with production-like data and permissions. Existing-screen tweaks in a direction the user gave get focused tests and a live check instead. Follow “User-facing features” in `delegate-work` even when designing directly. Use Fable for design only on explicit request.
+- **3D.** The builder owns models, rendering, scenes, WebGL, shaders, game assets and CAD. For visual work use the independent art director, brief first, fixed-angle renders and recording for animation, up to three review rounds. Engineering and specified value tweaks skip art direction. Follow “3D work” in `delegate-work`.
+- **Browser work.** Use T3’s collaborative browser when the task permits it. For Chrome, follow “Browser tasks” in `delegate-work`. Use Terra first, including while Codex is on credits. Low allowance alone never selects Claude. If Codex is unavailable or Terra cannot connect, use Sonnet through `agent-chrome` unless the task requires an existing Chrome session. Use `claude-chrome` only for a login available in a new tab. Only Terra can claim an existing tab. A brief may prohibit changes or require a shared-session lock and must respect the user’s sign-in permissions. Follow “Website sign-ins” in `~/.claude/AGENTS.md`.
 
 ## Out-of-scope issues
 
-In T3, separate fixes remain delegated child tasks, including isolated
-worktrees. Do not create a new top-level thread without a user request.
+In T3, separate delegated fixes remain child tasks, even when they work in an isolated worktree. Include that worktree's absolute path and instructions in the brief and verify the worker uses it. Do not create an ordinary top-level conversation unless I explicitly ask for one. If `spawn_task` is unavailable, record deferred issues in your report rather than inventing a task tool.
 
-Fix confirmed unrelated bugs or security issues as separate tasks in their own
-worktrees and branches from the base branch. Give a worker the absolute path,
-verify its result, and run its own review loop. Keep it out of the current task's
-commits and pull request. Publish only as far as the user authorized for the task;
-otherwise leave it reviewed and uncommitted. Report what was found and where.
-When it overlaps the current task's files, needs the user's decision, or is only
-a hunch, stale docs, dead code or missing coverage, note it in the report instead.
+When you notice a confirmed bug or security issue outside the current task, don't flag it with `spawn_task`. Start the fix yourself: brief a background implementation worker to fix it in its own worktree under `~/.worktrees/<repo>/<branch>`, branched from the base branch, so it never touches the current task's changes. Treat it as a separate task. Verify the result, run `review-fix-loop` on it before any commit or push, and keep it out of the current task's commits and PR/MR. Take it as far as the current task goes: if I've asked you to commit and open PRs/MRs, give the fix its own branch and PR/MR; otherwise leave it reviewed and uncommitted in its worktree. Report it to me separately: what you found, what was done, and where it is.
 
-## Review before publishing code
+Use `spawn_task` instead when the fix would touch the same files as the current task, when it needs my decision on how to fix it, and for everything else (stale docs, dead code, missing coverage, refactors, unconfirmed hunches).
 
-Before committing or pushing, you must run the `review-fix-loop` skill. You own
-the integrated review. Use a fresh read-only `claude-opus-5-5` at high each
-round, or `gpt-6.3-astra` at high in Codex only. Reviewers never start agents.
-Use Fable at high for disputed findings, with a disclosed fallback to Opus
-at xhigh if unavailable. Codex only uses Astra at xhigh to break ties.
+## Chat title
 
-- Plan reviewable changes early. Record upstream revisions for large imports and
-  distinguish unchanged imports from task edits. Follow the skill's scope gate;
-  do not create unreviewed commits to shrink the diff.
-- Finish implementation, focused tests and applicable browser or integration
-  checks before authoritative review. Keep inputs and dependencies stable during
-  each pass; concurrent verification must use an isolated environment.
-- Validate findings, fix actionable issues in scope, run affected checks, and
-  reach the skill's approved outcome within its round budget.
-- Reassess repeated findings or unrelated expansion. Follow the skill's dispute
-  and tiebreak rules. Stop and report if approval remains blocked, unclear or
-  unavailable; do not commit or push.
-- The skill defines the limits, when a fix needs another round and what
-  approval covers. Publishing the same approved content needs no second review.
+Never change the wording of this chat's title; only add or remove the background-work markers below. Use `mcp__ccd_session_mgmt__get_session` and `mcp__ccd_session_mgmt__set_session_title` with `session_id: "self"` (load them with ToolSearch if they are deferred). Sessions without these tools, such as the terminal CLI, skip this section.
 
-Skip this only when the user explicitly waives the loop for this task.
+- **Background work:** the sidebar shows a chat as idle while only background work runs, so put icons for what's running at the start: `⏳<n>` for Neon, Terra or Claude `worker` agents (with the number still running), `🔍` for a `review-fix-loop` pass, `🎨` for the `designer`, `🧭` for advisors, and `⚙️` for any other background command such as tests or a build (not long-running dev servers). Then ` · ` and the title, for example `⏳3 🔍 · Repo exploration`. Update the icons when work starts or finishes, and remove them when nothing is left running, before your final report, or if you find a marker with nothing running (for example after a restart).
+- **Keep it quiet:** don't mention title updates in your replies. If a rename is declined or asks me for approval, stop renaming that chat.
 
-## Pushing and CI
+## Second opinions
 
-Batch follow-up fixes into deliberate pushes. Keep unfinished pull requests as
-drafts. Do not push only to run a check that can run locally. Use `gh` for GitHub
-pull requests and checks outside T3; check the installed command's `--help` for flags.
-In T3, prefer the available `pull_request_*`, `ci_logs` and `ci_rerun` tools;
-follow delegate-work's T3 reference for linking and watching.
+Consult one independent advisor when the same issue survives two failed fixes, reports conflict and evidence cannot settle them, or the user asks for a second opinion. Choose Opus for engineering, product or usability, Neon for optimization, Fable for architecture and trade-offs. Use another available perspective if the first choice is the current author.
 
-When CI covers full suites, run focused checks locally, push reviewed changes,
-and merge only when CI is green. Fix CI failures, review the fix, then push again.
-Run full suites locally only if CI does not cover them or is unavailable, once
-per batch before merge, deploy or handoff. Use `heavy` if installed.
+For major irreversible decisions (data model, migration, security or architecture) or a requested panel, consult all available Advisors together. Outside T3, omit Neon. In T3 follow the worker reference. Outside T3 use the native `advisor` agent for Fable and its Opus override, and `delegate-work`'s `--advisor` launcher for Astra.
 
-## Running commands
-
-Run commands instead of asking the user to run them. Check the host's tooling
-when unsure; Linux and macOS have different command flags. Ask for required GUI
-or physical actions and sign-ins you cannot perform. Use elevated access only
-when needed and available; do not assume passwordless access.
-
-Clean up files, worktrees, branches and processes created by the task without
-asking. Ask before wiping or repartitioning disks, deleting user data the task
-did not create, or force-pushing a shared branch. Preserve inherited changes.
-Use quoted absolute paths for destructive commands. If a command is blocked,
-rewrite it safely where possible; do not bypass a permission requirement.
-
-## Website sign-ins
-
-Chrome workers follow delegate-work's Chrome reference and use the dedicated
-`Agent Use` profile. Use the user's own profile only when the task names a tab
-there or needs their open tabs. Keep a window of the selected profile open so
-its extension can connect; never close or restart a running Chrome to connect it.
-
-If the user explicitly connects a password manager or email tool for agent
-sign-ins, use it for signing in only, within their approval and the tool's rules.
-The browser worker retrieves credentials and enters them straight into the form;
-passwords and codes must never enter chat, reports, briefs, files, commits or
-memory. Otherwise ask the user to sign in. Stop on a tool refusal or failure,
-missing login, or ambiguous account; never guess or retry a refusal.
-
-Complete simple human checks on any page, not only at sign-in: a checkbox
-CAPTCHA, "Verify you are human", "Confirm it's you" or "Continue" button, or
-press-and-hold. A quota or test notice inside the widget is not a block. For an
-image, audio or puzzle CAPTCHA, leave the tab open and hand it to the user;
-never close it. Never use a CAPTCHA-solving service. When a sign-in or two-factor prompt defaults to a
-passkey, push or SMS, check "Try another way" (on a sign-in prompt, choose the
-password) and prefer a method the agent can complete with a tool the user has
-authorized; otherwise ask the user.
-
-Accept a site's updated terms of service or policies when the dialog blocks the
-task: click only the required agreement and leave optional marketing or
-data-sharing choices off. For cookie banners, choose "Reject non-essential" or
-"Necessary only" when offered. Ask the user only if agreeing also needs a
-payment, a plan change or extra permissions.
-
-For "Sign in with <provider>" accounts, use only the provider the user's saved
-login names, and only the named account. Never guess a provider: it can create
-an account. Providers often show a consent screen on ordinary sign-ins (for
-example "will allow <site> to access" your name, email and profile picture).
-Continue only when the saved login named that account and the screen asks for
-basic sign-in info (name, email, profile picture, read-only profile). Stop for
-user approval when the account was guessed, the screen asks for more (mail,
-files, calendar, contacts, repositories, write or admin access), or the site
-then asks to create or set up an account.
-Creating accounts, changing passwords or account settings, purchases, messages
-and posts still require the user's approval in chat.
-
-## Git worktrees
-
-Keep one main checkout per project. Create task worktrees under
-`~/.worktrees/<repo>/<branch>`, not as siblings of the main checkout. When a branch
-is merged or abandoned and the worktree has no uncommitted work, remove it with
-`git worktree remove` and run `git worktree prune`. Worktrees share a stash.
-Avoid `git stash` in a multi-worktree repo. Save a binary patch and untracked
-files separately if you need to set work aside.
-
-## Local servers
-
-Bind development servers to `127.0.0.1`. Do not open network ports or change
-firewall rules. Before giving the user a link, open that exact link and walk the
-flow the user will use, including sign-in when needed.
-
-## UI/UX
-
-Prefer simple, intuitive interfaces and existing design patterns. Omit
-subheadings, subtitles, taglines and helper text unless they carry essential
-information the surrounding controls do not. Reuse components where they fit;
-do not add abstractions just to remove small amounts of duplication.
-
-## Build lean
-
-Reuse what fits. Remove obsolete code and avoid speculative layers or options.
-Test behavior that would hurt to break silently, especially permissions,
-payments and data writes. Prefer existing test files and focused cases.
-Never cut correctness, error handling, security or readability to fit a budget.
-
-## Process lifecycle
-
-- Do not restrict browser use, servers, testing or parallel work just to reduce
-  resource usage. Avoid duplicate watchers, runners and servers; reuse a suitable
-  process for the current worktree.
-- Manage only task-owned processes and tabs. Never stop user applications or
-  another task's processes. Confirm ownership and staleness before cleanup after
-  a crash. Record process IDs, working directories, ports and tab IDs.
-- Ensure one-shot commands exit; use reasonable timeouts for commands that may hang.
-- Stop temporary task processes and tabs when done. Report the port and purpose
-  of any intentionally persistent server.
-
-## Temporary files
-
-Put large or long-lived outputs under `~/.cache/agent-scratch/<project>/`.
-Keep reusable, pinned tools under `~/.local/share/<project>-tools/`.
-Small, short-lived files may use the host's temporary directory. Do not assume
-it survives a restart or is cleaned automatically. Before the final report,
-delete what no later step needs and keep only what the report links. Never keep
-extra copies of a checkout as evidence; use a worktree or a commit. Never delete
-scratch another task created.
-
-## Heavy jobs
-
-If installed, use `~/.local/bin/heavy` for finite full test suites, browser test
-suites, whole-project type checks, production builds and release or CI gates.
-Let it wait for capacity; do not bypass it. Focused tests and changed-file lint
-run directly. Long-running dev servers and watchers also run directly.
+Give everyone the same self-contained goal, evidence, files, attempted fixes and specific question. No edits. Weigh the evidence yourself. Report who advised, unavailable perspectives, their conclusions and what you decided.

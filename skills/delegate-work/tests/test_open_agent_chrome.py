@@ -28,12 +28,12 @@ class OpenAgentChromeTest(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.base / "launched"
         shim = self.bin / "google-chrome"
-        shim.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$DISPLAY" "$DBUS_SESSION_BUS_ADDRESS" > "{self.log}.env"\n'
+        shim.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$XDG_CURRENT_DESKTOP" "$DBUS_SESSION_BUS_ADDRESS" > "{self.log}.env"\n'
                         f'printf "%s\\n" "$@" >> "{self.log}"\n')
         shim.chmod(0o755)
         # The user's systemd manager holds the desktop session's variables.
         self.session = self.base / "session"
-        self.session.write_text("DISPLAY=:0\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\n")
+        self.session.write_text("XDG_CURRENT_DESKTOP=KDE\nKDE_SESSION_VERSION=6\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\n")
         systemctl = self.bin / "systemctl"
         systemctl.write_text(f'#!/bin/sh\ncat "{self.session}"\n')
         systemctl.chmod(0o755)
@@ -63,7 +63,7 @@ class OpenAgentChromeTest(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "Linux launcher")
     def test_opens_window_in_named_profile(self):
-        self.write_state({"Default": "Personal", "Profile 1": "Agent Use"})
+        self.write_state({"Default": "the user", "Profile 1": "Agent Use"})
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "opened Profile 1\n")
@@ -72,7 +72,7 @@ class OpenAgentChromeTest(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "Linux paths")
     def test_print_dir_and_name_override_do_not_launch(self):
-        self.write_state({"Default": "Personal", "Profile 3": "Bots"})
+        self.write_state({"Default": "the user", "Profile 3": "Bots"})
         result = self.run_script("--name", "Bots", "--print-dir")
         self.assertEqual((result.returncode, result.stdout), (0, "Profile 3\n"))
         time.sleep(0.2)
@@ -80,11 +80,11 @@ class OpenAgentChromeTest(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "Linux paths")
     def test_missing_or_duplicate_profile_exits_two_without_launch(self):
-        for profiles in ({"Default": "Personal"}, {"Profile 1": "Agent Use", "Profile 2": "Agent Use"}):
+        for profiles in ({"Default": "the user"}, {"Profile 1": "Agent Use", "Profile 2": "Agent Use"}):
             self.write_state(profiles)
             result = self.run_script()
             self.assertEqual(result.returncode, 2)
-            self.assertIn("create or select the agent profile", result.stderr)
+            self.assertIn("report the profile unavailable", result.stderr)
             self.assertNotIn(SECRET, result.stdout + result.stderr)
         self.assertFalse(self.log.exists())
 
@@ -103,7 +103,7 @@ class OpenAgentChromeTest(unittest.TestCase):
             with self.subTest(active=active, lock=lock):
                 self.log.unlink(missing_ok=True)
                 (self.home / ".cache/open_agent_chrome.lock").unlink(missing_ok=True)
-                self.write_state({"Default": "Personal", "Profile 1": "Agent Use"}, active=active, lock=lock)
+                self.write_state({"Default": "the user", "Profile 1": "Agent Use"}, active=active, lock=lock)
                 result = self.run_script()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "opened Profile 1\n" if launches else "Profile 1 is already open\n")
@@ -128,13 +128,13 @@ class OpenAgentChromeTest(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "Linux launcher")
     def test_never_starts_chrome_without_the_desktop_session(self):
-        # A worker's stripped environment: Chrome started from it can't reach the keyring.
+        # A Codex worker's environment (2026-12-14): Chrome started from it lost every saved sign-in.
         self.write_state({"Profile 1": "Agent Use"})
         self.env = {"HOME": str(self.home), "PATH": self.env["PATH"], "XDG_RUNTIME_DIR": "/run/user/1000"}
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.wait_for_log(), ["--profile-directory=Profile 1"])
-        self.assertEqual((self.log.parent / "launched.env").read_text(), ":0|unix:path=/run/user/1000/bus\n")
+        self.assertEqual((self.log.parent / "launched.env").read_text(), "KDE|unix:path=/run/user/1000/bus\n")
         self.log.unlink()
         (self.home / ".cache/open_agent_chrome.lock").unlink()
         self.session.write_text("")

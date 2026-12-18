@@ -12,7 +12,7 @@ function typingLocator({ press = true } = {}) {
     calls,
     async fill(text) { calls.push(['fill', text]); value = text; },
     async pressSequentially(text) { calls.push(['pressSequentially', text]); value += text; },
-    evaluate: async fn => fn({ type: 'text', value }),
+    evaluate: async fn => fn({ type: 'text', value, getBoundingClientRect: () => ({ width: 120 }) }),
     get value() { return value; },
   };
   if (press) result.press = async key => {
@@ -142,8 +142,8 @@ test('a code fills an array of AX boxes with setValue to clear, then typeText', 
     ax: { pressKey: async (ax, key) => calls.push(['pressKey', ax, key]), typeText: async (ax, text) => calls.push(['typeText', ax, text]),
       setValue: async (ax, value) => calls.push(['setValue', ax, value]) } };
   await codeWriter(tab, [{ ax: 1 }, { ax: 2 }, { ax: 3 }], quiet)('123');
-  assert.deepEqual(calls, [['setValue', 1, ''], ['typeText', 1, '1'], ['setValue', 2, ''], ['typeText', 2, '2'],
-    ['setValue', 3, ''], ['typeText', 3, '3']]);
+  assert.deepEqual(calls, [['setValue', 3, ''], ['setValue', 2, ''], ['setValue', 1, ''],
+    ['typeText', 1, '1'], ['typeText', 2, '2'], ['typeText', 3, '3']]);
 });
 
 test('every box runs its own checks, and a failing check stops at that box', async () => {
@@ -153,8 +153,7 @@ test('every box runs its own checks, and a failing check stops at that box', asy
     if (++checks === 4) throw new Error('page changed');
   } })('123456'), /page changed/);
   assert.deepEqual(boxes[0].calls, [['fill', ''], ['pressSequentially', '1']]);
-  assert.deepEqual(boxes[1].calls, [['fill', '']]);
-  assert.ok(boxes.slice(2).every(box => !box.calls.length));
+  for (const box of boxes.slice(1)) assert.deepEqual(box.calls, [['fill', '']]);
 });
 
 test('a box count that does not match the code types nothing', async () => {
@@ -170,7 +169,7 @@ test('a box count that does not match the code types nothing', async () => {
 
 test('a multi-character code in one single-character box is refused before clearing or typing', async () => {
   const field = typingLocator();
-  field.evaluate = async fn => fn({ maxLength: 1 });
+  field.evaluate = async fn => fn({ maxLength: 1, getBoundingClientRect: () => ({ width: 30 }) });
   await assert.rejects(codeWriter({}, field, quiet)('123456'), BoxCountMismatch);
   assert.deepEqual(field.calls, []);
 });
