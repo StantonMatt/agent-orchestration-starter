@@ -75,6 +75,7 @@ def planned_configs(home, repo, codex=False, t3=False):
         'PreToolUse': [
             entry('secret_file_guard.py', 'Bash|Read|NotebookRead|Grep'),
             entry('background_job_guard.py', 'Bash'),
+            entry('scratch_delete_guard.py', 'Bash'),
             entry('brief_signin_guard.py', 'Agent|mcp__t3-code__delegate_task'),
             entry('executor_call_guard.py', 'mcp__executor__execute|mcp__executor__call'),
         ],
@@ -84,15 +85,22 @@ def planned_configs(home, repo, codex=False, t3=False):
         configs.append((home / '.codex/hooks.json', 'hooks', codex_hooks))
     if t3:
         configs.append((home / '.t3/codex-home/hooks.json', 'hooks', codex_hooks))
-        idle = json.loads((repo / 'hooks/antigravity-hooks.json').read_text())['idle-stop']
-        for hook in idle['Stop']:
-            hook['command'] = command(home, 'antigravity_idle_stop.py')
+        neon = json.loads((repo / 'hooks/antigravity-hooks.json').read_text())
+        for group in neon.values():
+            for entries in group.values():
+                for item in entries:
+                    for hook in item.get('hooks', [item]):
+                        hook['command'] = command(home, hook['command'].rsplit('/', 1)[-1])
         for provider in (home / '.t3/userdata/providers/antigravity').glob('[!.]*'):
             if provider.is_dir():
-                configs.append((provider / 'config/hooks.json', 'idle-stop', idle))
-    return [(path, original, merge(original, section, additions))
-            for path, section, additions in configs
-            for original in [read_config(path, home, section)]]
+                configs += [(provider / 'config/hooks.json', name, group) for name, group in neon.items()]
+    # Each Antigravity group is its own section of one file: merge them in turn.
+    plans = {}
+    for path, section, additions in configs:
+        original = read_config(path, home, section)
+        updated = plans.get(path, (original, original))[1]
+        plans[path] = (original, merge(updated, section, additions))
+    return [(path, original, updated) for path, (original, updated) in plans.items()]
 
 
 def write_config(path, data):

@@ -68,6 +68,10 @@ class ReviewModelTest(unittest.TestCase):
             'service_tier="default"'])
         self.assertIn('--ephemeral', command)
         self.assertIn('--uncommitted', command)
+        self.assertIn('model_reasoning_effort="xhigh"',
+                      config_overrides(helper.build_review_command(self.home/'review.md', effort='xhigh')))
+        opus = helper.opus_command(self.home, effort='xhigh')
+        self.assertEqual(opus[opus.index('--effort')+1], 'xhigh')
 
     def test_command_delivers_round_policy_with_valid_toml(self):
         instructions = helper.REVIEW_DEVELOPER_INSTRUCTIONS

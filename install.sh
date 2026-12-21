@@ -65,7 +65,7 @@ add_mapping instructions .claude/agent-instructions
 # CLI workers and reviewers load these directly even without hook registration.
 add_mapping hooks/agent_slot.py .claude/hooks/agent_slot.py
 add_mapping hooks/orchestration_mode.py .claude/hooks/orchestration_mode.py
-sources_check=("$repo_dir/instructions/modes/astra-led.md")
+sources_check=("$repo_dir/instructions/modes/astra-led.md" "$repo_dir/instructions/modes/neon-led.md")
 for agent in scout worker designer advisor reviewer; do
   add_mapping "agents/$agent.md" ".claude/agents/$agent.md"
 done
@@ -110,10 +110,20 @@ if $with_kwin; then
 fi
 if $with_t3; then
   add_mapping instructions/AGENTS.md .t3/codex-home/AGENTS.md
-  add_mapping instructions/AGENTS.md .gemini/GEMINI.md
+  # Antigravity (Neon) cuts each rule file at 24,000 bytes, so gemini_rules.py
+  # writes the global rules to ~/.gemini in two parts after validation; Neon's
+  # Stop hook rewrites them after edits. T3 runs it with its own GEMINI_HOME
+  # under providers/, which links to them and to the shared skills.
   for gemini_home in "$home_dir"/.t3/userdata/providers/antigravity/*/; do
-    add_mapping instructions/AGENTS.md "${gemini_home#"$home_dir"/}GEMINI.md"
+    for part in GEMINI.md AGENTS.md; do
+      sources+=("$home_dir/.gemini/$part")
+      destinations+=("${gemini_home%/}/$part")
+    done
+    for skill in review-fix-loop hill-climb catch-up my-writing-style gmail whatsapp; do
+      add_mapping "skills/$skill" "${gemini_home#"$home_dir"/}config/skills/$skill"
+    done
   done
+  sources_check+=("$repo_dir/hooks/gemini_rules.py")
   for tool in mac-gui-run scratch-tidy chrome-relaunch-when-quiet chrome-show-window; do
     add_mapping "bin/$tool" ".local/bin/$tool"
   done
@@ -132,16 +142,19 @@ if $with_codex_rules; then
   fi
 fi
 if $with_hooks; then
-  for hook in background_job_guard.py signin_handoff_check.py chrome_tab_cleanup_check.py \
-              secret_file_guard.py brief_signin_guard.py executor_call_guard.py antigravity_idle_stop.py tests; do
+  for hook in background_job_guard.py scratch_delete_guard.py signin_handoff_check.py chrome_tab_cleanup_check.py \
+              secret_file_guard.py brief_signin_guard.py executor_call_guard.py antigravity_idle_stop.py \
+              gemini_rules.py tests; do
     add_mapping "hooks/$hook" ".claude/hooks/$hook"
   done
   # Configuration is merged, not symlinked over an existing settings file.
-  sources_check+=("$repo_dir/hooks/install_hooks.py" "$repo_dir/hooks/codex-hooks.json")
+  sources_check+=("$repo_dir/hooks/install_hooks.py" "$repo_dir/hooks/codex-hooks.json" "$repo_dir/hooks/codex_hook_trust.py")
 fi
 
 # Validate every selected source and destination parent before changing HOME.
 for source_item in "${sources[@]}" "${sources_check[@]}"; do
+  # gemini_rules.py writes these after validation.
+  [[ "$source_item" != "$home_dir/.gemini/"* ]] || continue
   if [[ ! -e "$source_item" ]]; then
     printf 'Missing repo item: %s\n' "$source_item" >&2
     exit 1
@@ -224,9 +237,41 @@ link_item() {
 for ((index = 0; index < ${#destinations[@]}; index++)); do
   link_item "${destinations[$index]}" "${sources[$index]}"
 done
+if $with_t3; then
+  if $dry_run; then
+    printf 'would write %s/.gemini/GEMINI.md and AGENTS.md\n' "$home_dir"
+  else
+    # gemini_rules.py replaces these files, so first back up any regular file
+    # that is not one of the current parts (a user's own Gemini rules).
+    for part in GEMINI.md AGENTS.md; do
+      path="$home_dir/.gemini/$part"
+      if [[ -f "$path" && ! -L "$path" ]] && ! python3 -B - "$repo_dir/hooks" "$path" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import gemini_rules
+sys.exit(open(sys.argv[2]).read() not in gemini_rules.split(gemini_rules.SOURCE.read_text()))
+PY
+      then
+        backup="$path.bak-$(date -u +%Y%m%d-%H%M%S)"
+        move_item "$path" "$backup"
+        printf 'backed up %s to %s\n' "$path" "$backup"
+      fi
+    done
+    python3 "$repo_dir/hooks/gemini_rules.py" || printf 'warning: Neon keeps its previous global rules\n' >&2
+  fi
+fi
 if $with_hooks; then
   $dry_run && hook_flags+=(--dry-run)
   python3 "$repo_dir/hooks/install_hooks.py" "${hook_flags[@]}"
+  # Codex silently skips a new or changed hook until it is trusted, so trust
+  # the hooks merged above in each Codex home that has a config.
+  if $with_codex && ! $dry_run && command -v codex >/dev/null; then
+    for codex_home in "$home_dir/.codex" "$home_dir/.t3/codex-home"; do
+      if [[ -f "$codex_home/config.toml" && -f "$codex_home/hooks.json" ]]; then
+        python3 "$repo_dir/hooks/codex_hook_trust.py" "$codex_home"
+      fi
+    done
+  fi
 fi
 if $with_kwin; then
   if $dry_run; then

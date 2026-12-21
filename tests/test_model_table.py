@@ -28,7 +28,7 @@ ROLE_PHRASES = (
     (re.compile(r'`reviewer`'), lambda sentence: [('Authoritative reviewer', MODES)]),
     (re.compile(r'`advisor`'), lambda sentence: [(ADVISORS, MODES), ('Review tiebreaker', MODES)]),
     (re.compile(r'`scout`'), lambda sentence: [('Scout', MODES)]),
-    (re.compile(r'`designer`'), lambda sentence: [('Designer', MODES), ('Designer when I ask for Fable', MODES),
+    (re.compile(r'`designer`'), lambda sentence: [('Designer', MODES),
                                                   ('3D art director', MODES), ('Product review', MODES)]),
     (re.compile(r'`claude-chrome`'), lambda sentence: [('Chrome worker', ('Claude only',))] + (
         [('claude-chrome fallback', ('Codex + Claude',))] if CHROME_FALLBACK.search(sentence) else [])),
@@ -186,7 +186,7 @@ class ModelTableTest(unittest.TestCase):
     def test_roles_and_advisor_counts(self):
         required = {'Main session (orchestrator)', 'Implementation', 'Tests and mechanical work', 'Chrome worker',
                     'claude-chrome fallback', 'Scout', 'Designer', '3D builder', '3D art director',
-                    'Designer when I ask for Fable', ADVISORS, 'Authoritative reviewer',
+                    ADVISORS, 'Authoritative reviewer',
                     'Review tiebreaker', 'Complex work', 'Product review', 'Server-side implementation',
                     'Performance and code reduction'}
         self.assertEqual(set(self.rows), required)

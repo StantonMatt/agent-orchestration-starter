@@ -10,6 +10,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/.claude/hooks/scratch_delete_guard.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [

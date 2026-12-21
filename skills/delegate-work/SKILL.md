@@ -44,7 +44,7 @@ Always start workers this way: one `run_in_background` Bash call per worker. Nev
 Check the host tool's background-command deadline and give it enough time for the assignment, including slot queuing; the helper's `--timeout` is separate. A host-killed command is incomplete, so recover its output and inspect partial work and cleanup before retrying.
 
 ```bash
-python3 ~/.claude/skills/delegate-work/scripts/run_worker.py --cd <working dir> --brief <brief file> --output-dir ~/.cache/agent-scratch/<project>/workers
+python3 ~/.claude/skills/delegate-work/scripts/run_worker.py --cd <working dir> --brief <brief file> --output-dir ~/.cache/agent-scratch/<project>/workers/<task>
 ```
 
 Options:

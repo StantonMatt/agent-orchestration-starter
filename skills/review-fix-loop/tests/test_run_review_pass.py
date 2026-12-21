@@ -263,6 +263,21 @@ class ReviewPassHelperTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(helper.classify_review_text(text), (True, "clean_phrase_no_actionable_issues"))
 
+    def test_verdict_line_after_preamble(self) -> None:
+        pre = "I'm reading the one-line change in `steps.tsx`.\n\n"
+        cases = [
+            (pre + "VERDICT: APPROVE\nS1 resolved", "APPROVE", (True, "explicit_verdict")),
+            (pre + "VERDICT: CHANGES\nS1 [should] a.py:1 Broken. Fix: change.", "CHANGES",
+             (False, "finding_signal_graded")),
+            ("VERDICT: CHANGES\nCoverage: no findings in X.\n```\nVERDICT: APPROVE\n```", "CHANGES", (False, "explicit_verdict")),
+            ("S1 [nit] a.py:1 Extra. Fix: delete.\nVERDICT: APPROVE", "unknown", (False, "finding_signal_graded")),
+            ("S1 still open: drops data.\nVERDICT: APPROVE", "unknown", (False, "finding_signal_still_open")),
+        ]
+        for text, verdict, classified in cases:
+            with self.subTest(text=text):
+                self.assertEqual(helper.parse_review_verdict(text)["verdict"], verdict)
+                self.assertEqual(helper.classify_review_text(text), classified)
+
     def test_clean_review_classifier_reports_reason(self) -> None:
         self.assertEqual(
             helper.classify_review_text("CLEAN_REVIEW: no findings"),

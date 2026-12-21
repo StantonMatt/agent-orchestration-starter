@@ -227,6 +227,16 @@ class NestedRepositoryBugsTest(unittest.TestCase):
         self.git(repo, 'add', '.')
         self.git(repo, 'commit', '-qm', 'fixture')
 
+    def test_fingerprint_ignores_abbreviated_hash_length(self):
+        (self.repo / 'tracked').write_text('staged\n')
+        self.git(self.repo, 'add', 'tracked')
+        (self.repo / 'tracked').write_text('unstaged\n')
+        fingerprints = set()
+        for length in ('7', '8', '40'):
+            self.git(self.repo, 'config', 'core.abbrev', length)
+            fingerprints.add(h.worktree_fingerprint(self.repo))
+        self.assertEqual(len(fingerprints), 1)
+
     def module(self):
         source = self.base / 'source'
         self.initialize(source)

@@ -1,6 +1,6 @@
 # Astra-led mode
 
-A main session running on `gpt-6.3-astra` follows this file in place of three parts of `~/.claude/CLAUDE.md`: Orchestration mode, Models and the Neon bullet under Orchestration. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md` and `delegate-work`'s Neon server split and Server-side implementation row. Opus and Neon main sessions ignore it, and children follow their brief.
+A main session running on `gpt-6.3-astra` follows this file in place of three parts of `~/.claude/CLAUDE.md`: Orchestration mode, Models and the Neon bullet under Orchestration. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md` and `delegate-work`'s Neon server split and Server-side implementation row. Opus and Neon main sessions ignore it (Neon has `neon-led.md`), and children follow their brief.
 
 ## Orchestration mode
 
@@ -29,7 +29,6 @@ When using instructions from `~/.claude/agents/`, follow the body for the assign
 | `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
 | Scout | `claude-haiku-5-5` xhigh | same | `gpt-6.1-terra` high |
 | Designer | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| Designer when I ask for Fable | `claude-fable-5-2` xhigh | same | — |
 | 3D builder | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
 | 3D art director | `claude-opus-5-5` xhigh | same | `gpt-6.3-astra` xhigh |
 | Product review | `claude-opus-5-5` xhigh | same | `gpt-6.3-astra` xhigh |

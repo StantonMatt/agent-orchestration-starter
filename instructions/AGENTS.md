@@ -41,7 +41,9 @@ assigned effort.
 When an agent makes the same mistake twice, or once with serious harm such as
 printing a secret, prevent it with a check (a hook, test, lint or script)
 rather than only a memory note or another instruction, and show the check
-catches the real mistake.
+catches the real mistake. A local dev or test value in your own tool output,
+such as a test database URL, dev password or session metadata, is not that
+harm: don't build masking, redaction or output filters for it.
 
 ## Agent rule files
 
@@ -333,10 +335,13 @@ On Linux, `/tmp` is RAM-backed (tmpfs); files there use memory until deleted.
 On the Mac, `/tmp` is not RAM-backed and Python uses `$TMPDIR` under
 `/var/folders`. On both, put large or long-lived outputs (datasets, builds,
 databases, recordings) in a subfolder of `~/.cache/agent-scratch/<project>/`.
-Tools a project reuses across tasks, such as checksum-pinned binaries, go in
-`~/.local/share/<project>-tools/` instead. Before your final report, delete what no later step needs and keep only what
+Scratch is disposable: anything a service, timer or other thread relies on
+(service scripts, env files, collected data, runbooks, coordination files) goes
+in `~/.local/share/<project>/`, and tools a project reuses across tasks, such
+as checksum-pinned binaries, in `~/.local/share/<project>-tools/`. Before your final report, delete what no later step needs and keep only what
 the report links; never keep extra copies of a checkout as evidence (use a
-worktree or a commit). Never delete scratch another task created. Small,
+worktree or a commit). Delete only paths your task created, never
+`~/.cache/agent-scratch` or a whole project folder in it. Small,
 short-lived files are fine in the host's temporary directory.
 On the desktop, `/tmp` files untouched for a day are deleted automatically,
 except under `/tmp/claude-*` and `/tmp/codex-*`; don't assume this on the Mac.
@@ -358,7 +363,11 @@ or CI does not run this suite. A brief requiring a local run is not a valid reas
 For a permitted local job: `heavy npm run build`. If it prints that
 it is waiting for a slot, let it wait; don't bypass it. Focused checks (one
 test file, a lint of changed files) and long-running dev servers or watchers
-don't go through `heavy`.
+don't go through `heavy`. Run network-bound jobs that mostly wait on a remote
+API, such as LLM eval suites, with `heavy --network`: it keeps the CI and
+duplicate checks but takes no slot. A job qualifies only if it starts no
+browser, build, type check or local server, each process stays under about
+500 MB, and the project's own limiter caps its concurrency.
 
 ## Orchestrator replies
 
@@ -383,7 +392,7 @@ when it matters to me.
 Apply this section only inside a T3 Code runtime, identified by its injected instructions or `T3_ACP_MCP_NODE`. Missing or failing orchestration tools do not make that runtime standalone: attempt supported tool discovery/transport, then report the blocker if unavailable. Standalone Codex keeps its usual workflow: it is never an orchestrator and needs no delegation for ordinary tasks.
 
 - **Who orchestrates:** the main session of a thread, the one I talk to, is the orchestrator, whichever model I picked for it. If that is you, read `~/.claude/CLAUDE.md` before your first reply (Claude Code loads it automatically) and follow its orchestration rules. After compaction or a handoff, reread it before continuing if the rules are missing or incomplete in your context. A session that another agent or a script started to do a brief is a child and never an orchestrator, whatever its model: a T3 delegated task (T3 opens its first message with `Act as the … sub-agent for this task.`), a native subagent, a CLI worker or advisor, or a review pass. A child does its brief itself and ignores those orchestration rules. A child never asks me anything directly, even where a rule says to ask me or hand something to me, and not through `request_secret`, because its orchestrator can't see or answer that: when it needs something only I can give, it stops and reports what and why. The orchestrator then finds another route or asks me in its own thread, runs any step that needs the secret itself, and resumes the child.
-- Follow the current provider mode in `~/.claude/CLAUDE.md` even for one task; an Astra main session follows the Astra-led mode it points to. Otherwise delegate general implementation and research to Opus, server-side work, read-only code audits and measured optimization to Neon, and standalone tests or mechanical work to Sonnet. Keep one owner per feature, apart from the Neon server split. Select providers, model IDs and options from `orchestrator_capabilities`. Use `delegate_task` for cross-provider or explicitly T3-owned children and keep task IDs for completion notifications. When parallel children are clearly faster at the same or better quality, delegate one per independent part in the same message. Keep them as child tasks.
+- Follow the current provider mode in `~/.claude/CLAUDE.md` even for one task; an Astra or Neon main session follows the mode file it points to. Otherwise delegate general implementation and research to Opus, server-side work, read-only code audits and measured optimization to Neon, and standalone tests or mechanical work to Sonnet. Keep one owner per feature, apart from the Neon server split. Select providers, model IDs and options from `orchestrator_capabilities`. Use `delegate_task` for cross-provider or explicitly T3-owned children and keep task IDs for completion notifications. When parallel children are clearly faster at the same or better quality, delegate one per independent part in the same message. Keep them as child tasks.
 - A child gets its task brief, not the parent chat. Include its role, workspace, applicable instructions, permitted files, acceptance checks and reporting requirements. Assigned workers and reviewers do their brief themselves; they must not recursively launch the parent's workflow.
 - Keep authoritative `review-fix-loop` passes on the existing CLI review helper with a fresh Opus reviewer by default. Read “T3 Code” in the skill's `references/reviewer-runtimes.md`. Delegated advisory reviews cannot approve the loop.
 - Prefer T3's `preview_*` browser tools for non-Chrome tasks such as local dev servers, public pages and app UI checks: check `preview_status`, then `preview_open` when needed. Tasks needing the user's signed-in Chrome or existing Chrome tabs, a user request for Chrome, or a judgment that Chrome is clearly better use Chrome instead: the Terra worker assigned the task drives it through the Chrome plugin per `~/.claude/skills/delegate-work/references/chrome.md`; an orchestrator routes it to the current mode's Chrome worker per `~/.claude/CLAUDE.md`. For other browser alternatives, use them only when preview tools are absent, opening explicitly reports unsupported/unavailable, the user requests another browser, or the job is scripted bulk work (see `delegate-work`). Treat actionable errors as errors to correct, not reasons to bypass the preview. T3's collaborative browser does not imply access to the user's Chrome logins.

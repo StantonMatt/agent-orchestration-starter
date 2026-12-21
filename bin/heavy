@@ -11,6 +11,8 @@ Low projects from ~/.config/agent-priority/low-projects.conf use idle resources
 only: at most two slots, 4 GiB extra free RAM, half the full-PSI limit, and the
 lowest CPU/IO priority. Priority wins if both configs match; running jobs stay put.
 Not for long-running dev servers or watchers: they would hold a slot indefinitely.
+`heavy --network <command>` runs a network-bound job (one that mostly waits on a
+remote API) at once: it keeps the CI and duplicate checks but takes no slot.
 Missing shared locks are created on first use; existing locks open read-only for sandboxes.
 Missing project locks are created exclusively when permitted; otherwise fairness
 falls back to the original priority policy. Existing project files are never rewritten.
@@ -696,10 +698,13 @@ def main():
     except OSError:
         pass
     command = sys.argv[1:]
+    network = command[:1] == ["--network"]
+    if network:
+        command = command[1:]
     if command[:1] == ["--"]:
         command = command[1:]
     if not command or command == ["--help"]:
-        print("Usage: heavy <command> [args...]", file=sys.stderr)
+        print("Usage: heavy [--network] <command> [args...]", file=sys.stderr)
         return 0 if command else 2
     handles = []
     queue_handle = None
@@ -722,6 +727,11 @@ def main():
             return DUPLICATE_EXIT
         if dedupe is not None:
             handles.append(dedupe)
+        if network:
+            if dedupe is not None:
+                write_command_metadata(dedupe, cwd, command, started, "running")
+                os.set_inheritable(dedupe.fileno(), True)
+            os.execvp(command[0], command)
         # Base locks must already exist: workers can only read here.
         def open_lock(name):
             handle = open(SLOTS_DIR / name, "rb")
