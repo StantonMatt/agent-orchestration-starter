@@ -9,12 +9,12 @@ Use the existing CLI helper for every authoritative round. Opus high is the defa
 Use the actual checkout and output outside it. For round one:
 
 ```bash
-python3 /path/to/review-fix-loop/scripts/run_review_pass.py --repo /absolute/path/to/worktree --brief /outside/repo/brief.md --stream --output-dir ~/.cache/agent-scratch/<project>/reviews
+python3 /path/to/review-fix-loop/scripts/run_review_pass.py --repo /absolute/path/to/worktree --brief /outside/repo/brief.md --stream --output-dir ~/.cache/agent-scratch/<project>/reviews/<task>
 ```
 
 The helper starts a fresh Claude Code process at the Authoritative reviewer setting in Models. It uses the local Claude gateway launcher on the desktop, otherwise the host's Claude CLI. Fast mode is off. The only tools are Read, Glob and Grep. The helper provides staged and working-tree patches including new files, then the ledger, delta and full patches in later rounds. The reviewer traces exact paths when unable to run a reproduction. The implementer runs safe reproductions and focused checks. Missing coverage blocks approval; to close a gap in a later round, name it in the ledger, and the reviewer reads it in that round's full patches.
 
-If this host lacks authenticated CLI access to Claude, use the [native reviewer](#native-reviewer) route with the same model and the helper's before and after checks. In T3 on the Mac use that route directly when Claude is available only through T3. In confirmed Codex only mode, unless Opus was specifically required, add `--codex-only --use-cli-config` to run a fresh read-only Astra review instead. Report the switch. Never change reviewers because of execution failures, stale inputs, stalls or findings. Never duplicate an active or uncertain round.
+If this host lacks authenticated CLI access to Claude, use the [native reviewer](#native-reviewer) route with the same model and the helper's before and after checks. In T3 on the Mac use that route directly when Claude is available only through T3. In confirmed Codex only mode, unless Opus was specifically required, add `--codex-only --use-cli-config` to run a fresh read-only Astra review instead, and report the switch. When your mode file makes Astra the reviewer, add those flags and that row's `--effort`. Never change reviewers because of execution failures, stale inputs, stalls or findings. Never duplicate an active or uncertain round.
 
 Use the host's yielded-command/session support for long passes, retaining and resuming the same handle to collect completion. Do not detach the process or start another reviewer while it is active. Set any host-enforced command deadline to cover the review and slot queuing; a killed or timed-out pass has no verdict.
 
@@ -48,7 +48,7 @@ Only for Opus when the CLI cannot reach Claude. This is a fresh authoritative re
 2. Freeze writers and capture the tree immediately before starting the reviewer. Round 1:
 
    ```bash
-   python3 /path/to/review-fix-loop/scripts/run_review_pass.py --repo /path/to/repo --snapshot-only --capture-tree --brief /outside/repo/brief.md --output-dir ~/.cache/agent-scratch/<project>/reviews
+   python3 /path/to/review-fix-loop/scripts/run_review_pass.py --repo /path/to/repo --snapshot-only --capture-tree --brief /outside/repo/brief.md --output-dir ~/.cache/agent-scratch/<project>/reviews/<task>
    ```
 
    For rounds 2+ also supply `--round N --ledger /outside/repo/ledger.md --previous-review /previous/pass/review-state.json`, omitting `--brief`. Retain `review_state_path`, `context_path` and fingerprint; the output also carries `scope_warnings` and, from round 2, `review_growth`. No Codex CLI is required. Capture does not itself validate a review.

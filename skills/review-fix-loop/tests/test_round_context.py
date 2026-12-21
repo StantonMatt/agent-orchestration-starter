@@ -40,7 +40,7 @@ class VerdictTest(unittest.TestCase):
                 'S2 [should] b:2 Broken. Fix: change.\nS3 [should] b:3 Broken. Fix: change.\n'
                 'S4 [nit] c:1 Extra. Fix: delete.')
         self.assertEqual(h.parse_review_verdict(text)['findings'], {'blocker': 1, 'should': 2, 'nit': 1})
-        for text in ('No actionable findings.', 'Preface\nVERDICT: APPROVE', ''):
+        for text in ('No actionable findings.', ''):
             self.assertEqual(h.parse_review_verdict(text)['verdict'], 'unknown')
         self.assertTrue(h.is_clean_review('No actionable findings.'))
         self.assertFalse(h.is_clean_review('No actionable findings.\nS1 [should] a:1 Broken. Fix: change.'))

@@ -2,9 +2,7 @@
 
 ## Neon orchestrators
 
-When every Claude account is out (`Codex only`), a Neon main session applies the Codex only column of Models in `~/.claude/CLAUDE.md` and the shared worker rules in [the skill](../SKILL.md). Start every child with `delegate_task`, keep independent launches together, and omit Claude advisors. No child owns the main review loop.
-
-Use a scout for narrow lookups, with the body of `~/.claude/agents/scout.md`, one read-only question and `role: research`. Complex research uses the Implementation row with a read-only brief.
+A Neon main session follows `~/.claude/agent-instructions/modes/neon-led.md`.
 
 ## Discover and select
 
@@ -127,7 +125,7 @@ For a standalone test assignment use `role: test` with the same worker instructi
 
 ## Neon
 
-In Astra-led mode follow the [Astra rules](../../../instructions/modes/astra-led.md) for server work, audits and optimization. Otherwise use the Server-side implementation row for Neon's server-side work and read-only code audits, and the Performance and code reduction row for speed passes and code reduction, with the split in `~/.claude/CLAUDE.md`. Assign Neon through `antigravity` with `mode: async` and the worker body. Builds and speed passes use `role: implementation` with production and test line budgets; audits use `role: research` with the read-only settings above and no budget. For a speed pass add baseline measurements, the target, repeatable checks and required behavioral equivalence. Never restructure existing transactions or locks. Respect the example-payments exceptions. On quota or availability failure report it, inspect partial work, and return the assignment to Opus without changing mode.
+In Astra-led or Neon-led mode follow the [Astra rules](../../../instructions/modes/astra-led.md) or [Neon rules](../../../instructions/modes/neon-led.md) for server work, audits and optimization. Otherwise use the Server-side implementation row for Neon's server-side work and read-only code audits, and the Performance and code reduction row for speed passes and code reduction, with the split in `~/.claude/CLAUDE.md`. Assign Neon through `antigravity` with `mode: async` and the worker body. Builds and speed passes use `role: implementation` with production and test line budgets; audits use `role: research` with the read-only settings above and no budget. For a speed pass add baseline measurements, the target, repeatable checks and required behavioral equivalence. Never restructure existing transactions or locks. Respect the example-payments exceptions. On quota or availability failure report it, inspect partial work, and return the assignment to Opus without changing mode.
 
 ## 3D work
 

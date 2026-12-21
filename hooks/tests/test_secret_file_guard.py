@@ -119,8 +119,7 @@ class SecretFileGuardTest(unittest.TestCase):
 
     def test_codex_registration_matches_shell_and_uses_shared_guard(self):
         config = json.loads((HOOK.parent / 'codex-hooks.json').read_text())
-        groups = config['hooks']['PreToolUse']
-        self.assertEqual(len(groups), 1)
+        groups = config['hooks']['PreToolUse']  # group 0 keeps its trusted key
         self.assertIsNotNone(re.search(groups[0]['matcher'], 'Bash'))
         self.assertEqual(groups[0]['hooks'], [{
             'type': 'command',

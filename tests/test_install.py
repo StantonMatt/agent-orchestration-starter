@@ -1,14 +1,16 @@
 """Installer tests use a fixture repository and a throwaway HOME with spaces."""
+import importlib.util
 import os
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = ('delegate-work', 'review-fix-loop')
+SKILLS = ('delegate-work', 'review-fix-loop', 'hill-climb', 'catch-up', 'my-writing-style', 'gmail', 'whatsapp')
 AGENTS = ('scout', 'worker', 'designer', 'advisor', 'reviewer')
 
 
@@ -24,6 +26,7 @@ class InstallTest(unittest.TestCase):
         self.write_repo('instructions/CLAUDE.md', 'fixture instructions\n')
         self.write_repo('instructions/AGENTS.md', 'shared rules\n')
         self.write_repo('instructions/modes/astra-led.md', 'fixture mode\n')
+        self.write_repo('instructions/modes/neon-led.md', 'fixture mode\n')
         for agent in AGENTS:
             self.write_repo(f'agents/{agent}.md', f'{agent}\n')
         for skill in SKILLS:
@@ -225,6 +228,11 @@ class InstallTest(unittest.TestCase):
         neon = self.home / provider / 'config/hooks.json'
         neon.parent.mkdir(parents=True)
         neon.write_text('{"custom": {"Stop": []}}')
+        # The old link's target must survive: the parts replace the link itself.
+        (self.home / '.gemini').mkdir()
+        (self.home / '.gemini/AGENTS.md').write_text('my own rules')
+        (self.home / 'old-rules.md').write_text('keep me')
+        (self.home / '.gemini/GEMINI.md').symlink_to(self.home / 'old-rules.md')
         settings = self.home / '.claude/settings.json'
         settings.parent.mkdir()
         existing = {'env': {'KEEP': 'yes'}, 'hooks': {'Stop': [{'hooks': [
@@ -233,13 +241,26 @@ class InstallTest(unittest.TestCase):
         self.install('--t3')
         self.assert_link('.t3/codex-home/AGENTS.md', 'instructions/AGENTS.md')
         self.assert_link('.claude/agent-instructions', 'instructions')
-        self.assert_link('.gemini/GEMINI.md', 'instructions/AGENTS.md')
-        self.assert_link(provider + '/GEMINI.md', 'instructions/AGENTS.md')
+        parts = [(self.home / provider / name).read_text() for name in ('GEMINI.md', 'AGENTS.md')]
+        self.assertEqual(''.join(parts), 'shared rules\n')
+        self.assertEqual(os.readlink(self.home / provider / 'AGENTS.md'), str(self.home / '.gemini/AGENTS.md'))
+        self.assertEqual((self.home / 'old-rules.md').read_text(), 'keep me')
+        # A user's own rule file is backed up before the parts replace it.
+        self.assertEqual([path.read_text() for path in (self.home / '.gemini').glob('AGENTS.md.bak-*')],
+                         ['my own rules'])
+        self.assert_link(provider + '/config/skills/review-fix-loop', 'skills/review-fix-loop')
+        # Neon's Stop hook rewrites a stale part and leaves current ones alone.
+        (self.home / '.gemini/AGENTS.md').write_text('stale')
+        current = (self.home / '.gemini/GEMINI.md').stat().st_mtime_ns
+        subprocess.run(['python3', str(self.home / '.claude/hooks/gemini_rules.py')], env=self.env, check=True)
+        self.assertEqual((self.home / '.gemini/AGENTS.md').read_text(), parts[1])
+        self.assertEqual((self.home / '.gemini/GEMINI.md').stat().st_mtime_ns, current)
         self.assert_link('.local/bin/heavy', 'bin/heavy')
         self.assert_link('.local/bin/chrome-relaunch-when-quiet', 'bin/chrome-relaunch-when-quiet')
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
         for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
-                     'chrome_tab_cleanup_check.py', 'secret_file_guard.py', 'agent_slot.py', 'antigravity_idle_stop.py'):
+                     'chrome_tab_cleanup_check.py', 'secret_file_guard.py', 'agent_slot.py', 'antigravity_idle_stop.py',
+                     'scratch_delete_guard.py', 'gemini_rules.py'):
             self.assert_link(f'.claude/hooks/{hook}', f'hooks/{hook}')
         data = json.loads(settings.read_text())
         self.assertEqual(data['env'], existing['env'])
@@ -249,10 +270,13 @@ class InstallTest(unittest.TestCase):
         # The tab cleanup nudge reads Codex rollouts, so only Codex runs it.
         self.assertNotIn('chrome_tab_cleanup_check.py', json.dumps(data))
         self.assertTrue(data['hooks']['SubagentStart'][0]['hooks'][0]['command'].endswith("agent_slot.py' start"))
-        self.assertIn('secret_file_guard.py', json.dumps(data['hooks']['PreToolUse']))
+        for guard in ('secret_file_guard.py', 'scratch_delete_guard.py'):
+            self.assertIn(guard, json.dumps(data['hooks']['PreToolUse']))
         for relative in ('.codex/hooks.json', '.t3/codex-home/hooks.json'):
             hooks = json.loads((self.home / relative).read_text())['hooks']
-            self.assertIn('secret_file_guard.py', json.dumps(hooks['PreToolUse']))
+            # Group order keeps each registration's trusted key.
+            self.assertEqual([group['hooks'][0]['command'].rsplit('/', 1)[-1].rstrip("'")
+                              for group in hooks['PreToolUse']], ['secret_file_guard.py', 'scratch_delete_guard.py'])
             stop = hooks['Stop']
             self.assertEqual([len(item['hooks']) for item in stop], [1, 1])
             commands = [item['hooks'][0]['command'] for item in stop]
@@ -270,7 +294,34 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(merged['custom'], {'Stop': []})
         self.assertEqual(len(merged['idle-stop']['Stop']), 1)
         self.assertIn('antigravity_idle_stop.py', merged['idle-stop']['Stop'][0]['command'])
+        self.assertIn('gemini_rules.py', merged['rules-refresh']['Stop'][0]['command'])
+        scratch = merged['scratch-delete']['PreToolUse'][0]
+        self.assertEqual(scratch['matcher'], 'run_command')
+        self.assertTrue(scratch['hooks'][0]['command'].startswith("python3 '"))
         self.assertEqual(len(list(neon.parent.glob('hooks.json.bak-*'))), 1)
+
+    def test_codex_trust_covers_only_starter_hooks(self):
+        spec = importlib.util.spec_from_file_location('codex_hook_trust', ROOT / 'hooks/codex_hook_trust.py')
+        trust = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(trust)
+        hooks = os.path.expanduser('~/.claude/hooks/')
+        self.assertTrue(trust.ours('python3 ' + shlex.quote(hooks + 'scratch_delete_guard.py')))
+        self.assertTrue(trust.ours('python3 ~/.claude/hooks/secret_file_guard.py'))
+        for command in ('python3 ' + hooks + 'my_hook.py', 'python3 /tmp/secret_file_guard.py',
+                        'python3 ~/.claude/hooks/secret_file_guard.py; true'):
+            self.assertFalse(trust.ours(command), command)
+
+    def test_gemini_rules_split_at_headings_within_the_limit(self):
+        spec = importlib.util.spec_from_file_location('gemini_rules', ROOT / 'hooks/gemini_rules.py')
+        rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rules)
+        section = '## A\n' + 'x' * 15000 + '\n'
+        self.assertEqual(rules.split('intro\n' + section + section), ['intro\n' + section, section])
+        self.assertEqual(rules.split('short\n'), ['short\n', ''])
+        with self.assertRaises(SystemExit):
+            rules.split(section * 4)
+        # The real rules still fit Antigravity's two files.
+        self.assertEqual(len(rules.split((ROOT / 'instructions/AGENTS.md').read_text())), 2)
 
     def test_t3_rules_and_op_require_opt_in(self):
         rules = self.home / '.codex/rules'

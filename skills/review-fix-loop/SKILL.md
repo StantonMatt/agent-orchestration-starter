@@ -21,7 +21,7 @@ Invocation: `$review-fix-loop` (Codex) or `/review-fix-loop` (Claude Code), opti
 
 Read [references/reviewer-runtimes.md](references/reviewer-runtimes.md) for commands, round context, native prompts and failure handling.
 
-Use the CLI helper for each fresh read-only Opus pass. The helper checks fingerprints before and after, holds a slot and manages cleanup. Use its snapshot route with a fresh Opus reviewer where the CLI lacks Claude access. In confirmed Codex only mode use the helper's explicit `--codex-only` route. Never change providers when the user required a specific reviewer. Treat any unavailable required selection as blocked.
+Use the CLI helper for each fresh read-only Opus pass. The helper checks fingerprints before and after, holds a slot and manages cleanup. Use its snapshot route with a fresh Opus reviewer where the CLI lacks Claude access. In confirmed Codex only mode, or when your mode file makes Astra the reviewer, use the helper's explicit `--codex-only` route with that row's `--effort`. Never change providers when the user required a specific reviewer. Treat any unavailable required selection as blocked.
 
 Never switch routes to evade findings, stale inputs (code `3`), stalls (code `5`) or other execution failures. Never substitute your own review.
 
@@ -70,7 +70,7 @@ The helper captures the working tree, including untracked files, via a temporary
 
 ## Tiebreak
 
-When you and the reviewer still disagree about an item after two replies, consult the read-only Review tiebreaker (see Models in `~/.claude/CLAUDE.md`) once instead of asking the user. Use a new native `advisor` agent (Fable by default) with the Review tiebreaker effort from that table, or the Fable advisor route in the `delegate-work` T3 reference when you have no Agent tool; if Fable can't run, use `model: opus` at xhigh and say you fell back. In Codex only mode, use the Neon advisor route in the `delegate-work` T3 reference. Give it a neutral brief: the round-1 brief, the finding, both sides' arguments and evidence, and the relevant files. Ask which side is right and what grade the item deserves.
+When you and the reviewer still disagree about an item after two replies, consult the read-only Review tiebreaker (see Models in `~/.claude/CLAUDE.md`, or your mode file) once instead of asking the user. Use a new native `advisor` agent (Fable by default) with the Review tiebreaker effort from that table, or the Fable advisor route in the `delegate-work` T3 reference when you have no Agent tool; if Fable can't run, use `model: opus` at xhigh and say you fell back. In Codex only mode, or when your mode file makes Astra the tiebreaker, use that row through the advisor route in the `delegate-work` T3 reference. Give it a neutral brief: the round-1 brief, the finding, both sides' arguments and evidence, and the relevant files. Ask which side is right and what grade the item deserves.
 
 - **Sides with the reviewer:** the item takes the tiebreaker's grade; fix a blocker/should and review again within budget.
 - **Sides with you:** mark it `declined: tiebreak, <one line>` and list it with the downgraded findings in the report.

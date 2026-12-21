@@ -344,6 +344,18 @@ def test_low_keeps_duplicate_refusal(jobs, repos):
     assert "identical command already running" in (second / "stderr").read_text()
 
 
+def test_network_skips_slots_but_keeps_ci_and_duplicate_checks(jobs, repos):
+    cwd = repos["unknown"][0]
+    first = jobs.start(cwd, available=0, command=["--network", "true"])
+    assert jobs.acquired(first)["argv"] == ["true"]
+    second = jobs.start(cwd, command=["--network", "true"])
+    assert jobs.actors[-1][0].wait(timeout=5) == 75
+    assert "identical command already running" in (second / "stderr").read_text()
+    covered = jobs.start(repos["example-rust"][0], command=["--network", "cargo", "test"])
+    assert jobs.actors[-1][0].wait(timeout=5) == 78
+    assert "whole suite covered by CI" in (covered / "stderr").read_text()
+
+
 @pytest.mark.parametrize("platform,tool,expected", [
     ("linux", "/usr/bin/ionice", ["/usr/bin/ionice", "-c", "3"]),
     ("linux", None, []),

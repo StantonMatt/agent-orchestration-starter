@@ -4,9 +4,9 @@
 
 These rules apply to the main session, whichever model the user picked. A child, CLI worker, advisor or reviewer does its brief itself, without orchestrating or launching a review loop.
 
-A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/astra-led.md` instead of this section, Models and the Neon bullet under Orchestration. Other main sessions use the rules here.
+A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/astra-led.md` instead of this section, Models and the Neon bullet under Orchestration, and one on `gemini-4-neon` follows `~/.claude/agent-instructions/modes/neon-led.md` the same way. Other main sessions use the rules here.
 
-Claude and Neon do the work; Codex runs only Terra for Chrome and the Astra advisor. Opus is the default for new T3 work. Keep the user's selection and existing conversations intact. Check provider availability with the Claude SessionStart hook or, for a Neon orchestrator, run `python3 ~/.claude/hooks/orchestration_mode.py --status` before the first reply. Recheck before substantial new work, a batch of workers, a Chrome task, a review loop or an advisor consultation. Use the current line for new assignments. If the line is inconclusive, report it once and keep the last confirmed mode. Never interrupt, migrate or duplicate work to apply a mode change. The line names the providers that are up:
+Claude and Neon do the work; Codex runs only Terra for Chrome and the Astra advisor. Opus is the default for new T3 work. Keep the user's selection and existing conversations intact. Check provider availability with the Claude SessionStart hook before the first reply. Recheck before substantial new work, a batch of workers, a Chrome task, a review loop or an advisor consultation. Use the current line for new assignments. If the line is inconclusive, report it once and keep the last confirmed mode. Never interrupt, migrate or duplicate work to apply a mode change. The line names the providers that are up:
 
 - **Codex + Claude** uses the first column of Models.
 - **Claude only** (Codex out) changes Chrome to Sonnet through `agent-chrome` and drops Astra from Advisors.
@@ -31,7 +31,6 @@ When using instructions from `~/.claude/agents/`, follow the body for the assign
 | `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
 | Scout | `claude-haiku-5-5` xhigh | same | `gemini-4-neon` medium |
 | Designer | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| Designer when I ask for Fable | `claude-fable-5-2` xhigh | same | — |
 | 3D builder | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
 | 3D art director | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
 | Product review | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |

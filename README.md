@@ -1,11 +1,12 @@
 # Agent orchestration starter
 
-A sanitized copy of a working agent setup for Claude Code, Codex and T3 Code on Linux and macOS. Both orchestration modes use the same shared rules, skills, hooks, launchers and review process. The main session's model selects the mode.
+A sanitized copy of a working agent setup for Claude Code, Codex and T3 Code on Linux and macOS. The Opus-, Astra- and Neon-led orchestration modes use the same shared rules, skills, hooks, launchers and review process. The main session's model selects the mode.
 
 ## Roles
 
-- **[Opus-led and Neon-led sessions](instructions/CLAUDE.md#models)** use the default table. Opus owns the UI and general implementation, Sonnet handles standalone tests and mechanical changes, and Neon handles server work, audits and optimization in T3.
+- **[Opus-led sessions](instructions/CLAUDE.md#models)** use the default table. Opus owns the UI and general implementation, Sonnet handles standalone tests and mechanical changes, and Neon handles server work, audits and optimization in T3.
 - **[Astra-led sessions](instructions/modes/astra-led.md#models)** keep implementation, backend, tests, design and complex research with Astra. Neon handles measured optimization and code reduction. Claude supplies independent review, art direction and scouting when available.
+- **[Neon-led sessions](instructions/modes/neon-led.md#models)** have Neon plan, brief, verify and integrate while Astra builds, tests, designs and reviews the product. Opus reviews code, Neon runs speed passes, Haiku scouts and Terra drives Chrome.
 
 Each linked table lists every role, model and effort for Codex + Claude, Claude only and Codex only. The [shared instructions](instructions/AGENTS.md#t3-code) direct T3 orchestrators to load the applicable rules. Five reusable [agent definitions](agents/) serve multiple roles. Existing sessions keep their selected model and effort. Persistent reasoning requires explicit opt-in for each task.
 
@@ -25,9 +26,9 @@ python3 ~/.claude/hooks/orchestration_mode.py --status
 
 Start a fresh session. To check the setup, ask the agent to report the main model, active provider state and every row in the applicable Models table, including fallback roles. If you used a custom T3 Codex home, merge the installed rules and hook registrations there too.
 
-- `--t3` includes `--codex --with-hooks --with-heavy`. It also installs the utilities and links shared rules into T3's Codex home, Gemini and existing T3 Antigravity homes. Rerun after adding a provider. Only use `--with-codex-rules` to opt into sharing local command rules with T3.
+- `--t3` includes `--codex --with-hooks --with-heavy`. It also installs the utilities and links shared rules into T3's Codex home. For Neon it writes the same rules to `~/.gemini/GEMINI.md` and `~/.gemini/AGENTS.md` in two parts (Antigravity cuts each rule file at 24,000 bytes; Neon's Stop hook rewrites them after rule edits, so don't edit them by hand), and links both parts, the Neon hooks and the shared skills into existing T3 Antigravity homes. Rerun after adding a provider. Only use `--with-codex-rules` to opt into sharing local command rules with T3.
 - For standalone Claude, run `./install.sh --with-hooks --with-heavy`. Add `--codex` for Codex. Claude imports the same shared rules via `~/.claude/AGENTS.md`. Installed paths resolve back to the checkout even if it has a different name.
-- The installer backs up conflicting regular files and directories, replaces destination links without changing their targets, and merges hook registrations into existing JSON with backups. Review the dry run and preserve your own settings. Hook registration and trust are separate.
+- The installer backs up conflicting regular files and directories, replaces destination links without changing their targets, and merges hook registrations into existing JSON with backups. Review the dry run and preserve your own settings. Codex silently skips a new or changed hook until it is trusted, so with `--codex --with-hooks` the installer trusts the starter's own merged hooks (`hooks/codex_hook_trust.py`, through Codex's app-server, as `/hooks` does) in each Codex home that has a config; rerun it after changing `hooks/codex-hooks.json`. Your other hooks stay untrusted until you trust them.
 - The optional `--with-op` installs a service-account shim and `vault-meta`. The optional `--with-kwin` configures KDE window placement. Supply monitor names via the script's `Monitors` setting. The installer does not schedule Chrome relaunch or scratch cleanup.
 
 ## Local configuration
@@ -64,6 +65,7 @@ Keep credentials and private configuration outside the repository. No personal a
 - `hooks/orchestration_mode.py` reports which providers are available: Codex (for Terra Chrome) and Claude. Run `python3 ~/.claude/hooks/orchestration_mode.py --status` to recheck. The line guides new assignments without changing account settings or moving running work.
 - `hooks/secret_file_guard.py`: Claude Code and Codex PreToolUse guard against reading Codex gateway credential files; register for `Bash|Read|NotebookRead|Grep` with `python3 ~/.claude/hooks/secret_file_guard.py` and a 5-second timeout. The T3 installer merges this registration into both Codex homes.
 - `hooks/signin_handoff_check.py`: Claude Code and Codex Stop check that nudges agents to do website steps in the user's accounts through the Chrome worker; skips hook continuations and allows human-only sign-in steps. Its text heuristic can miss unusual phrasing.
+- `hooks/scratch_delete_guard.py`: Claude Code, Codex and Antigravity (Neon) PreToolUse guard that blocks deleting the shared `~/.cache/agent-scratch` root, a folder above it, a project folder in it, a project's shared `reviews/` or `workers/` folder, or a scratch path a user systemd unit or LaunchAgent uses. Commands are read lexically; task subfolders and single files stay deletable.
 - `hooks/antigravity_idle_stop.py`: Antigravity (Neon) Stop hook that keeps a turn going while a command the agent started still runs, so a T3 child doesn't end at "waiting for …" with no report; up to 5 times per turn.
 - `hooks/tests/`: slot, priority, orchestration mode, credential guard, and website hand-off regression tests.
 - `bin/heavy`: limits concurrent heavy jobs based on slots, RAM, and memory pressure.
@@ -74,11 +76,15 @@ Claude Code discovers `delegate-work` under `~/.claude/skills/`. T3 Codex reads
 it directly from this checkout. The two links under `skills/sol-worker/` keep
 earlier script and reference paths working without registering a second skill.
 
-Codex hooks are enabled by default in CLI 0.171.0. In each Codex home, open
-`/hooks` and trust the credential guard and website hand-off check before relying on them; new or changed
-user hooks are skipped until trusted. Trusting writes a
+Codex hooks are enabled by default in CLI 0.171.0. Codex silently skips a new
+or changed user hook until it is trusted; the installer trusts the starter's own
+hooks (see Install). Trusting writes a
 `[hooks.state."<codex home>/hooks.json:<event>:<group>:<index>"]` table with a
-`trusted_hash` to that home's `config.toml`.
+`trusted_hash` to that home's `config.toml`, here for `pre_tool_use:0:0`,
+`pre_tool_use:1:0` and each Stop hook. Hashes cover each normalized
+registration, so adding one leaves the others trusted. For vetted one-off
+automation, `--dangerously-bypass-hook-trust` runs enabled hooks for that
+invocation only.
 
 ## Heavy jobs
 
@@ -108,6 +114,10 @@ requiring a local run is not a valid reason. Accepted overrides append timestamp
 cwd, argv and reason as one JSON line to
 `~/.cache/heavy-slots/local-full.log`. Audit-log errors do not block execution.
 Avoid secrets in the command or reason because this override records them.
+
+`heavy --network <command>` is for jobs that mostly wait on a remote API, such
+as LLM eval suites: it keeps the CI and duplicate checks but starts at once
+without a slot or RAM wait.
 
 ## macOS
 

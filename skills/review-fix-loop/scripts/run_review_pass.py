@@ -682,7 +682,7 @@ REVIEW_DEVELOPER_INSTRUCTIONS = (
     "Another path, a rare case, a small cost, or a missing test is a nit, subject to that security/data-loss floor; "
     "a missing test is at least should only when the change touches money, auth, or data writes and has none. "
     "Extra tests, defensive guards, and new mechanisms the intent does not need are findings too. "
-    "Required first line: VERDICT: APPROVE or VERDICT: CHANGES. Then one line per finding: "
+    "Required first line: VERDICT: APPROVE or VERDICT: CHANGES. Write nothing before it. Then one line per finding: "
     "S<n> [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion>. "
     "Use stable ids S1, S2, ...; APPROVE means no open blocker/should. State incomplete coverage explicitly."
 )
@@ -693,6 +693,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repo", default=".", help="Repository root to review.")
     parser.add_argument("--codex-only", action="store_true",
                         help="Use the Codex-only reviewer when Claude is unavailable.")
+    parser.add_argument("--effort", choices=("high", "xhigh"), default=REVIEW_REASONING_EFFORT,
+                        help="Reviewer reasoning effort; a mode file may set xhigh.")
     parser.add_argument(
         "--output-dir",
         help="Parent directory outside the repository for unique pass directories.",
@@ -764,12 +766,15 @@ def parse_args() -> argparse.Namespace:
 
 def parse_review_verdict(text: str) -> dict:
     """Keep unformatted output unknown; legacy clean phrases remain a separate heuristic."""
-    lines = text.strip().splitlines()
-    marker = re.fullmatch(r"VERDICT: (APPROVE|CHANGES)", lines[0].strip()) if lines else None
+    markers = list(re.finditer(r"(?m)^[ \t]*VERDICT: (APPROVE|CHANGES)[ \t\r]*$", text))
+    verdicts = {m.group(1) for m in markers}
+    preamble = text[:markers[0].start()] if markers else ""
+    finding_first = re.search(r"(?im)^\s*S\d+\s+(?:\[(?:blocker|should|nit)\]|still open:)", preamble)
     counts = {grade: 0 for grade in ("blocker", "should", "nit")}
     for grade in re.findall(r"(?im)^\s*S\d+\s+\[(blocker|should|nit)\]\s+", text):
         counts[grade.lower()] += 1
-    return {"verdict": marker.group(1) if marker else "unknown", "findings": counts}
+    verdict = "unknown" if finding_first or not verdicts else "CHANGES" if "CHANGES" in verdicts else "APPROVE"
+    return {"verdict": verdict, "findings": counts}
 
 
 def classify_review_text(text: str) -> tuple[bool, str]:
@@ -1019,9 +1024,10 @@ def fingerprint_repository(repo: Path, ancestors: set[Path]) -> str:
         raise RuntimeError("Cannot identify review HEAD: " + head.stderr.decode(errors="replace"))
     digest.update(b"HEAD\0" + (head.stdout.strip() if head.returncode == 0 else b"unborn") + b"\0")
     # Nested hashing covers dirtiness; this also lets Git diff link replacements.
+    # Full object IDs: abbreviated ones grow with the repo and would change the hash.
     for args in (
-        ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "--no-color", "--ignore-submodules=dirty"],
-        ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--no-color", "--ignore-submodules=dirty"],
+        ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--submodule=short", "--no-color", "--ignore-submodules=dirty"],
+        ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--submodule=short", "--no-color", "--ignore-submodules=dirty"],
     ):
         update_digest_from_git_command(digest, repo, args)
 
@@ -1789,11 +1795,11 @@ def run_review(
     return completed
 
 
-def opus_command(output_dir: Path, round_number: int = 1) -> list[str]:
+def opus_command(output_dir: Path, round_number: int = 1, effort: str = REVIEW_REASONING_EFFORT) -> list[str]:
     gateway = Path.home() / "Projects/personal-codex-router/scripts/claude-gateway.py"
     launcher = [sys.executable, str(gateway)] if gateway.is_file() and sys.platform == "linux" else ["claude"]
     return launcher + [
-        "-p", "--model", REVIEW_MODEL, "--effort", REVIEW_REASONING_EFFORT,
+        "-p", "--model", REVIEW_MODEL, "--effort", effort,
         "--no-session-persistence", "--output-format", "stream-json", "--verbose",
         "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
         "--setting-sources", "user", "--settings", '{"fastMode":false}',
@@ -1825,7 +1831,8 @@ def codex_service_tier() -> str:
 
 def build_review_command(review_path: Path, persist_session: bool = False,
                          title: Optional[str] = None, service_tier: Optional[str] = None,
-                         developer_instructions: str = REVIEW_DEVELOPER_INSTRUCTIONS) -> list[str]:
+                         developer_instructions: str = REVIEW_DEVELOPER_INSTRUCTIONS,
+                         effort: str = REVIEW_REASONING_EFFORT) -> list[str]:
     if service_tier is None:
         service_tier = codex_service_tier()
     command = ["codex", "exec", "review", "--uncommitted", "--json",
@@ -1836,7 +1843,7 @@ def build_review_command(review_path: Path, persist_session: bool = False,
         "-c", "sandbox_mode=" + toml_basic_string(REVIEW_SANDBOX_MODE),
         "--model", CODEX_REVIEW_MODEL,
         "-c", "review_model=" + toml_basic_string(CODEX_REVIEW_MODEL),
-        "-c", "model_reasoning_effort=" + toml_basic_string(REVIEW_REASONING_EFFORT),
+        "-c", "model_reasoning_effort=" + toml_basic_string(effort),
         "-c", "developer_instructions=" + toml_basic_string(developer_instructions),
         "-c", "service_tier=" + toml_basic_string(service_tier),
     ])
@@ -1988,8 +1995,10 @@ def run_pass(args: argparse.Namespace) -> int:
         snapshot_before = worktree_fingerprint(repo)
         state, developer_instructions = prepare_round(repo, output_dir, args, snapshot_before, change_stats)
         report_review_growth(state, scope)
+        effort = getattr(args, "effort", REVIEW_REASONING_EFFORT)
         command = (build_review_command(review_path, args.persist_session, args.title, service_tier,
-                                        developer_instructions) if args.codex_only else opus_command(output_dir, state["round"]))
+                                        developer_instructions, effort)
+                   if args.codex_only else opus_command(output_dir, state["round"], effort))
         review_started_at = time.monotonic()
         retried_with_temp_codex_home = False
         fast_fallback = False
@@ -2064,7 +2073,7 @@ def run_pass(args: argparse.Namespace) -> int:
                     service_tier = "default"
                     fast_fallback = True
                     command = build_review_command(review_path, args.persist_session, args.title, service_tier,
-                                                   developer_instructions)
+                                                   developer_instructions, effort)
         except OSError as exc:
             completed = subprocess.CompletedProcess(command, 2, stderr=str(exc))
     finally:
@@ -2134,7 +2143,7 @@ def run_pass(args: argparse.Namespace) -> int:
         "stalled_after_seconds": stall_result.get("stalled_after_seconds"),
         "last_event": stall_result.get("last_event"),
         "model": CODEX_REVIEW_MODEL if args.codex_only else REVIEW_MODEL,
-        "reasoning_effort": REVIEW_REASONING_EFFORT,
+        "reasoning_effort": getattr(args, "effort", REVIEW_REASONING_EFFORT),
         "round": getattr(args, "round", 1),
         "review_growth": state.get("review_growth"),
         "verdict": parsed["verdict"] if returncode == 0 else "unknown",
