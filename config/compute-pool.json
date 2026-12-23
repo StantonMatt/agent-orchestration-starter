@@ -1,6 +1,6 @@
 {
   "roles": {
-    "dedicated": {"max_tasks": 10, "cores_per_task": 2, "ram_gib_per_task": 6},
+    "dedicated": {"max_tasks": 12, "cores_per_task": 1, "ram_gib_per_task": 2.5},
     "primary": {"max_tasks": 16, "cores_per_task": 2, "ram_gib_per_task": 4},
     "personal": {"max_tasks": 3, "cores_per_task": 3, "ram_gib_per_task": 5}
   },

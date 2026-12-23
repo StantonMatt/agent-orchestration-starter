@@ -1,6 +1,6 @@
 # Neon-led mode
 
-A main session running on `gemini-4-neon` follows this file in place of three parts of `~/.claude/CLAUDE.md`: Orchestration mode, Models and the Neon bullet under Orchestration. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md`, `delegate-work`'s Neon server split and Server-side implementation row, and `review-fix-loop`'s reviewer and tiebreaker choice. Opus and Astra main sessions ignore it, and children follow their brief.
+A main session running on `gemini-4-neon` follows this file and `~/.claude/agent-instructions/modes/orchestration.md` in place of two parts of `~/.claude/CLAUDE.md`: How to work and Models. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md` and `review-fix-loop`'s reviewer and tiebreaker choice. Opus and Astra main sessions ignore it, and children follow their brief.
 
 ## Orchestration mode
 
@@ -22,20 +22,20 @@ When using instructions from `~/.claude/agents/`, follow the body for the assign
 | Role | Codex + Claude | Claude only | Codex only |
 | --- | --- | --- | --- |
 | Main session (orchestrator) | `gemini-4-neon` xhigh | same | same |
-| Implementation | `gpt-6.3-astra` xhigh | `claude-opus-5-5` high | same |
+| Implementation | `gpt-6.3-astra` xhigh | `claude-opus-5-6` high | same |
 | Server-side implementation | `gpt-6.3-astra` xhigh | `gemini-4-neon` xhigh | same |
-| Tests and mechanical work | `gpt-6.3-astra` xhigh | `claude-sonnet-5-5` high | same |
-| Complex work | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| `example-payments` money, auth and migrations | `claude-opus-5-5` high | same | `gpt-6.3-astra` xhigh |
-| Chrome worker | `gpt-6.1-terra` medium | `claude-sonnet-5-5` medium through `agent-chrome` | `gpt-6.1-terra` medium |
-| `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
+| Tests and mechanical work | `gpt-6.3-astra` xhigh | `claude-sonnet-5-6` high | same |
+| Complex work | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| `example-payments` money, auth and migrations | `claude-opus-5-6` high | same | `gpt-6.3-astra` xhigh |
+| Chrome worker | `gpt-6.1-terra` medium | `claude-sonnet-5-6` medium through `agent-chrome` | `gpt-6.1-terra` medium |
+| `claude-chrome` fallback | `claude-opus-5-6` high | same | — |
 | Scout | `claude-haiku-5-5` xhigh | same | `gpt-6.1-terra` high |
-| Designer | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| 3D builder | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| 3D art director | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| Product review | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
-| Authoritative reviewer | `claude-opus-5-5` high | same | `gpt-6.3-astra` xhigh |
+| Designer | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| 3D builder | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| 3D art director | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| Product review | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-6` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-6` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
+| Authoritative reviewer | `claude-opus-5-6` high | same | `gpt-6.3-astra` xhigh |
 | Review tiebreaker | `gpt-6.3-astra` xhigh | `claude-fable-5-2` high | same |
 | Performance and code reduction | `gemini-4-neon` xhigh | same | same |
 
@@ -47,6 +47,6 @@ Neon plans, briefs, verifies and integrates. Give building, tests, design, speed
 
 Review fixes go back to whoever built the code. For speed passes give the baseline, target and behavioral checks, and require comparable before/after results, including permissions and output equivalence. Never restructure existing transactions or locks in a speed pass or refactor.
 
-Run each authoritative review with the `review-fix-loop` helper's default Opus route; in Codex only add `--codex-only --use-cli-config --effort xhigh`.
+Run each authoritative review with the `review-fix-loop` helper's default Opus route; in Codex only add `--astra --use-cli-config --effort xhigh`.
 
 Use a scout for narrow lookups, with the body of `~/.claude/agents/scout.md`, one read-only question and `role: research`. Complex research uses the Implementation row with a read-only brief.

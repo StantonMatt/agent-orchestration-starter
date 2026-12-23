@@ -25,5 +25,11 @@ it has a trusted certificate, so sign-ins work.
   preview.
 - Apps whose sign-in redirects require an exact `localhost:<port>` address
   need an SSH tunnel from the Mac instead. Use the configured HTTPS callback for services that support one.
+- Slots are reused, and an earlier app's service worker can keep showing that
+  app in my browsers while your clean test browser looks fine. Serve a `/sw.js`
+  in the preview that calls `skipWaiting()` on install and, on activate, sends
+  open windows to your page with `navigate()`, without awaiting it (the page
+  hangs). If your app has its own worker, append its code to that file. Check
+  with `curl` that it returns JavaScript, not a page or a sign-in redirect.
 - Before giving me any link, open it yourself and walk the flow I'll use
   through that exact link, including a real sign-in where there is one.

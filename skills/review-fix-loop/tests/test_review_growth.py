@@ -58,7 +58,7 @@ class GrowthThresholdTest(unittest.TestCase):
         first, final = GREW_TOO_MUCH['sample 1']
         warning = h.review_growth_warning(h.measure_review_growth(first, final))
         self.assertIn('production 171 → 631 (+460), total 609 → 3028 (+2419) since round 1', warning)
-        self.assertIn('stop and ask the user', warning)
+        self.assertIn('the lead decides', warning)
 
     def test_missing_or_malformed_round_one_size_is_unknown(self):
         for round_one in (None, {}, {'production_lines': '5', 'changed_lines': 9}):

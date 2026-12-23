@@ -449,7 +449,7 @@ class PassIntegrityTest(unittest.TestCase):
             overrides = [attempt['argv'][i+1] for i, arg in enumerate(attempt['argv'])
                          if arg == '-c' and attempt['argv'][i+1].startswith('developer_instructions=')]
             self.assertEqual(overrides, [
-                'developer_instructions=' + h.toml_basic_string(h.REVIEW_DEVELOPER_INSTRUCTIONS)])
+                'developer_instructions=' + h.toml_basic_string(h.REVIEW_DEVELOPER_INSTRUCTIONS + h.ASTRA_GRADING)])
         self.assertEqual((result[1]['requested_service_tier'], result[1]['fast_fallback']), ('default', True))
         self.assertNotIn('stderr', result[1])
         self.assertNotIn('fast tier refused', Path(result[1]['events_path']).read_text())
@@ -516,7 +516,7 @@ class PassIntegrityTest(unittest.TestCase):
                     overrides = [command[i+1] for i, arg in enumerate(command)
                                  if arg == '-c' and command[i+1].startswith('developer_instructions=')]
                     self.assertEqual(overrides, [
-                        'developer_instructions=' + h.toml_basic_string(h.REVIEW_DEVELOPER_INSTRUCTIONS)])
+                        'developer_instructions=' + h.toml_basic_string(h.REVIEW_DEVELOPER_INSTRUCTIONS + h.ASTRA_GRADING)])
                 self.assertTrue(result[1]['retried_with_temp_codex_home'])
                 self.assertTrue(result[1]['fast_fallback'])
                 self.assertEqual(result[1]['requested_service_tier'], 'default')

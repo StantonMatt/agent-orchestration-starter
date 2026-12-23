@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Linux/macOS compute-pool telemetry; JSON by default, --table for people.
 
+Measures this machine and every enabled host; --env-label or --ssh narrows that.
 Config lives beside the repo's other config (resolved through installed symlinks).
 Unknown hosts can be measured with --ssh but cannot receive work until configured.
 """
@@ -461,6 +462,8 @@ def main(argv=None):
             if label not in labels:
                 parser.error('unmapped environment label {!r}; add it to {}'.format(label, args.config))
             remote.append(labels[label]['ssh'])
+        if not remote:
+            remote = [host['ssh'] for host in config['hosts'] if host['enabled']]
         if not all(valid_ssh_target(target) for target in remote):
             parser.error('invalid SSH target')
     except (OSError, ValueError, KeyError, TypeError) as exc:

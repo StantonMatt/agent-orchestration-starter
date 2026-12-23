@@ -1,58 +1,51 @@
 @~/.claude/AGENTS.md
 
-## Orchestration mode
+## How to work
 
-These rules apply to the main session, whichever model the user picked. A child, CLI worker, advisor or reviewer does its brief itself, without orchestrating or launching a review loop.
+These rules apply to the main session. A child, CLI worker, advisor or reviewer does its brief itself, without orchestrating or launching a review loop.
 
-A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/astra-led.md` instead of this section, Models and the Neon bullet under Orchestration, and one on `gemini-4-neon` follows `~/.claude/agent-instructions/modes/neon-led.md` the same way. Other main sessions use the rules here.
+A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/astra-led.md` instead of this section and Models, and one on `gemini-4-neon` follows `~/.claude/agent-instructions/modes/neon-led.md` the same way. Opus is the default for new T3 work. Keep the user's selection and existing conversations intact.
 
-Claude and Neon do the work; Codex runs only Terra for Chrome and the Astra advisor. Opus is the default for new T3 work. Keep the user's selection and existing conversations intact. Check provider availability with the Claude SessionStart hook before the first reply. Recheck before substantial new work, a batch of workers, a Chrome task, a review loop or an advisor consultation. Use the current line for new assignments. If the line is inconclusive, report it once and keep the last confirmed mode. Never interrupt, migrate or duplicate work to apply a mode change. The line names the providers that are up:
+**Do the work yourself:** planning, server, UI, design, 3D, tests, speed work, debugging and fixes. For a new flow, get the user's approval of screens, states and interaction rules before building, then walk the real flow yourself, following “User-facing features” in `delegate-work`. For speed work, compare measured before and after results and check that output and permissions stay the same.
 
-- **Codex + Claude** uses the first column of Models.
-- **Claude only** (Codex out) changes Chrome to Sonnet through `agent-chrome` and drops Astra from Advisors.
-- **Codex only** (every Claude account out) gives the Claude roles to Neon through T3. Authoritative reviews use the review helper's Astra route, the only non-Claude reviewer it supports, until Claude is back.
+**Use a helper only when it earns its cost:**
 
-On a provider failure, report the model and error, inspect partial work and apply the retry rules in the worker or review reference. Never retry uncertain work. For a Claude quota failure, point to the [gateway overview](http://127.0.0.1:8320/) and recheck status. When Neon fails on quota, give its work to Opus and say so. Fable has a separate weekly allowance but also counts toward the all-models limit. If unavailable, omit it from consultations and use Opus xhigh for a requested Fable design or tiebreak, disclosing the substitution. An unavailable reviewer never counts as approval. Never change reviewers to evade findings.
+- Independent parts can run at the same time and that clearly saves time.
+- A search or log would flood your context when you need only the answer.
+- The work needs fresh eyes: the code review, a product review of a new flow, 3D art direction or a second opinion.
+- Another model or tool can do something you can't, or does it better.
+
+**What each is for:**
+
+- **Astra** reviews your sensitive changes through `review-fix-loop`; a fresh Opus reviews the rest. Astra also drafts a second mock-up direction beside yours for the user to pick from, and trims the visible text of a new screen or public page once before they see it: shorter and plainer, nothing added.
+- **Neon** builds separate server-side parts of a big feature, checks anything with sound or video (you can't hear it, so give it the file and what it should say), and reads and cross-checks large sets of documents. Give builds a line budget and check them closely. It never restructures existing transactions or locks.
+- **Terra** drives Chrome. Follow “Browser tasks” in `delegate-work`.
+- Keep `example-payments` money, auth and migrations yourself.
+
+Before the first helper, read the `delegate-work` skill and, in T3, its `references/t3-code.md`. In T3, use native agents only for Claude helpers that just read or advise, and start the rest with `delegate_task`, on a dedicated host first while it has room (“Compute pool” in that reference). Outside T3, use native agents for Claude helpers, do Neon's work and Astra's design work yourself, and report sound checks as not done; Astra still reviews sensitive changes. Check a helper's diff and evidence before relying on it. Helpers never commit, push or publish.
+
+**Availability:** the SessionStart line names the providers that are up. Recheck with `python3 ~/.claude/hooks/orchestration_mode.py --status` before relying on it later. If it's inconclusive, say so once and keep the last confirmed mode. In **Claude only** (Codex out) use that column. Never interrupt, migrate or duplicate work to apply a mode change. On a provider failure, report the model and error, inspect partial work and never retry uncertain work; then use another listed model or do it yourself, and say so if it matters to the user. For a Claude quota failure, point to the [gateway overview](http://127.0.0.1:8320/). An unavailable reviewer never counts as approval. Never change reviewers to evade findings.
 
 ## Models
 
-`same` means the first column. An em dash means unavailable. Use the listed effort for new assignments. Work done directly keeps the main session's model and effort.
+You do the work; this table picks the model when you use a helper. `same` means the first column. The model and effort in an agent file's header are defaults for Claude Code's native agents only.
 
-When using instructions from `~/.claude/agents/`, follow the body for the assigned role. The model and effort in the file header are defaults for Claude Code's native agents only.
-
-| Role | Codex + Claude | Claude only | Codex only |
-| --- | --- | --- | --- |
-| Main session (orchestrator) | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| Implementation | `claude-opus-5-5` high | same | `gemini-4-neon` xhigh |
-| Server-side implementation | `gemini-4-neon` xhigh | same | same |
-| Tests and mechanical work | `claude-sonnet-5-5` high | same | `gemini-4-neon` xhigh |
-| Complex work | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| Chrome worker | `gpt-6.1-terra` medium | `claude-sonnet-5-5` medium through `agent-chrome` | `gpt-6.1-terra` medium |
-| `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
-| Scout | `claude-haiku-5-5` xhigh | same | `gemini-4-neon` medium |
-| Designer | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| 3D builder | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| 3D art director | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| Product review | `claude-opus-5-5` xhigh | same | `gemini-4-neon` xhigh |
-| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
-| Authoritative reviewer | `claude-opus-5-5` high | same | `gpt-6.3-astra` high |
-| Review tiebreaker | `claude-fable-5-2` high | same | `gemini-4-neon` xhigh |
-| Performance and code reduction | `gemini-4-neon` xhigh | same | same |
+| Role | Codex + Claude | Claude only |
+| --- | --- | --- |
+| Main session | `claude-opus-5-6` xhigh | same |
+| Implementation (separate parts) | `gemini-4-neon` xhigh server-side, `claude-opus-5-6` high otherwise | same |
+| Tests and mechanical work | `claude-sonnet-5-6` high | same |
+| Designer (second direction) | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh |
+| Product review | `claude-opus-5-6` xhigh | same |
+| 3D art director | `claude-opus-5-6` xhigh | same |
+| Scout | `claude-haiku-5-5` xhigh | same |
+| Chrome worker | `gpt-6.1-terra` medium | `claude-sonnet-5-6` medium through `agent-chrome` |
+| `claude-chrome` fallback | `claude-opus-5-6` high | same |
+| Advisors | `claude-fable-5-2` xhigh, `gpt-6.3-astra` xhigh, `gemini-4-neon` xhigh | `claude-fable-5-2` xhigh, `gemini-4-neon` xhigh |
+| Authoritative reviewer | `claude-opus-5-6` high; `gpt-6.3-astra` high for sensitive changes | `claude-opus-5-6` high |
+| Review tiebreaker | `claude-fable-5-2` high, or `claude-opus-5-6` xhigh when Fable is out | same |
 
 Keep launchers, agent files and routing examples consistent with this table. Run `tests/test_model_table.py` and search the rules for stale model IDs and family names after swaps. Use the default Codex service tier unless explicitly requested otherwise. Never enable Claude fast mode.
-
-## Orchestration
-
-**One owner per feature.** Keep API, UI, focused checks and fixes together, apart from the Neon server split below. The Implementation row covers features, routine fixes, refactors, other research and building approved designs. Use Tests and mechanical work for separate test writing, verification and mechanical changes. Use the Complex work row for architecture and difficult debugging. Keep all repository safeguards and approvals.
-
-**Delegate for a reason.** Split independent features, investigations, files or checks when parallel execution clearly saves time at equal or better quality. Start the independent assignments together. Keep shared contracts, sequential steps and a single design decision with one owner. Delegate long independent jobs to stay responsive, or use the specialist routes below. Use scouts for narrow, read-only lookups, lists and logs. Scouts never judge correctness, design, edit or approve. Handle short lookups yourself.
-
-Before delegating, read the `delegate-work` skill and, in T3, its `references/t3-code.md`. Neon orchestrators read `SKILL.md` and that reference under `~/.claude/skills/delegate-work/`. Use the host's native tools for matching local children and T3 delegation for cross-provider work, different settings, background or separate checkout assignments. Follow the compute pool, supervision, scope, briefing and verification rules. Give workers precise file pointers, tests, line estimates and acceptance checks. Verify diffs and evidence, close gaps and apply the 2× trim rule. Avoid repeating a worker's investigation or passing large logs through the main chat. The main session integrates and runs `review-fix-loop` before any commit or push. Workers never publish unless explicitly authorized and assigned review ownership.
-
-- **Neon** (T3 only) owns server-side work: endpoints, schema and migrations, auth and permissions, transactional writes, integrations and webhooks, background jobs, query-heavy reads and hard bug hunts, plus measured optimization and code reduction (query counts, latency, throughput, memory, build and CI time). Neon also does read-only code audits: checking parity with a reference app, tracing flows and repo-wide coverage or call-site inventories; whoever builds the code acts on the findings. Opus keeps UI, mock-up builds, exact-behaviour ports, and `example-payments` money, auth and migrations. A feature with a real server part splits: Neon builds the server side first against endpoint shapes in its brief, then Opus builds the screens. Review fixes go back to whoever built the code. Every Neon build brief sets production and test line budgets. Neon may write new transactions and locks but never restructures existing ones. For speed passes give the baseline, target and behavioral checks, and require comparable before/after results, including permissions and output equivalence. Outside T3 or if Neon is unavailable, give its work to Opus and say so.
-- **Design and product review.** Use the Designer row for new flows, graphics and UI, and the Product review row for a fresh independent review of the running flow. Both use the relevant mode in `~/.claude/agents/designer.md`. Get the user's approval of screens, states and interaction rules before building. Walk the real flow at actual user screen sizes with production-like data and permissions. Existing-screen tweaks in a direction the user gave get focused tests and a live check instead. Follow “User-facing features” in `delegate-work` even when designing directly. Use Fable for design only on explicit request.
-- **3D.** The builder owns models, rendering, scenes, WebGL, shaders, game assets and CAD. For visual work use the independent art director, brief first, fixed-angle renders and recording for animation, up to three review rounds. Engineering and specified value tweaks skip art direction. Follow “3D work” in `delegate-work`.
-- **Browser work.** Use T3’s collaborative browser when the task permits it. For Chrome, follow “Browser tasks” in `delegate-work`. Use Terra first, including while Codex is on credits. Low allowance alone never selects Claude. If Codex is unavailable or Terra cannot connect, use Sonnet through `agent-chrome` unless the task requires an existing Chrome session. Use `claude-chrome` only for a login available in a new tab. Only Terra can claim an existing tab. A brief may prohibit changes or require a shared-session lock and must respect the user’s sign-in permissions. Follow “Website sign-ins” in `~/.claude/AGENTS.md`.
 
 ## Out-of-scope issues
 
@@ -66,13 +59,13 @@ Use `spawn_task` instead when the fix would touch the same files as the current 
 
 Never change the wording of this chat's title; only add or remove the background-work markers below. Use `mcp__ccd_session_mgmt__get_session` and `mcp__ccd_session_mgmt__set_session_title` with `session_id: "self"` (load them with ToolSearch if they are deferred). Sessions without these tools, such as the terminal CLI, skip this section.
 
-- **Background work:** the sidebar shows a chat as idle while only background work runs, so put icons for what's running at the start: `⏳<n>` for Neon, Terra or Claude `worker` agents (with the number still running), `🔍` for a `review-fix-loop` pass, `🎨` for the `designer`, `🧭` for advisors, and `⚙️` for any other background command such as tests or a build (not long-running dev servers). Then ` · ` and the title, for example `⏳3 🔍 · Repo exploration`. Update the icons when work starts or finishes, and remove them when nothing is left running, before your final report, or if you find a marker with nothing running (for example after a restart).
+- **Background work:** the sidebar shows a chat as idle while only background work runs, so put icons for what's running at the start: `⏳<n>` for Astra, Neon, Terra or Claude `worker` agents (with the number still running), `🔍` for a `review-fix-loop` pass, `🎨` for the `designer`, `🧭` for advisors, and `⚙️` for any other background command such as tests or a build (not long-running dev servers). Then ` · ` and the title, for example `⏳3 🔍 · Repo exploration`. Update the icons when work starts or finishes, and remove them when nothing is left running, before your final report, or if you find a marker with nothing running (for example after a restart).
 - **Keep it quiet:** don't mention title updates in your replies. If a rename is declined or asks me for approval, stop renaming that chat.
 
 ## Second opinions
 
-Consult one independent advisor when the same issue survives two failed fixes, reports conflict and evidence cannot settle them, or the user asks for a second opinion. Choose Opus for engineering, product or usability, Neon for optimization, Fable for architecture and trade-offs. Use another available perspective if the first choice is the current author.
+Consult one independent advisor when the same issue survives two failed fixes, reports conflict and evidence cannot settle them, or the user asks for a second opinion. Choose one from Advisors in your Models table, from a different model family than the author where possible.
 
-For major irreversible decisions (data model, migration, security or architecture) or a requested panel, consult all available Advisors together. Outside T3, omit Neon. In T3 follow the worker reference. Outside T3 use the native `advisor` agent for Fable and its Opus override, and `delegate-work`'s `--advisor` launcher for Astra.
+For major irreversible decisions (data model, migration, security or architecture) or a requested panel, consult all available Advisors together. Outside T3, omit Neon. In T3 follow the worker reference. Outside T3 use the native `advisor` agent for Fable and `delegate-work`'s `--advisor` launcher for Astra.
 
-Give everyone the same self-contained goal, evidence, files, attempted fixes and specific question. No edits. Weigh the evidence yourself. Report who advised, unavailable perspectives, their conclusions and what you decided.
+Give everyone the same self-contained goal, evidence, files, attempted fixes and one specific question, and ask only for problems that could realistically happen. No edits. Take one answer each, with no back and forth, then weigh the evidence and decide yourself. Report who advised, unavailable perspectives, their conclusions and what you decided.

@@ -1,7 +1,7 @@
 ---
 name: designer
 description: UI/UX, visual, graphic, and artistic work for design, implementation, visual polish, and independent product reviews. Use the Models row for the assigned phase. Also 3D art direction through visual briefs and render reviews; the 3D builder builds and edits all 3D code. Use for new screens and flows and open-ended look questions; a colour, spacing, size or copy change in a direction the user gave is the orchestrator's tweak, not designer work.
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 ---
 

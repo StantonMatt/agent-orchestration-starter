@@ -163,9 +163,9 @@ class ChromeTests(unittest.TestCase):
                 self.assertFalse(allowed & denied)
                 self.assertIn("-p", argv)
                 self.assertIn("--chrome", argv)
-                self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+                self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-6")
                 self.assertEqual(argv[argv.index("--effort") + 1], "medium")
-                self.assertEqual((result["model"], result["effort"]), ("claude-sonnet-5-5", "medium"))
+                self.assertEqual((result["model"], result["effort"]), ("claude-sonnet-5-6", "medium"))
                 self.assertEqual(argv[argv.index("--output-format") + 1], "json")
                 self.assertFalse(json.loads(argv[argv.index("--settings") + 1])["fastMode"])
                 self.assertEqual(argv[argv.index("--tools") + 1], "")
@@ -225,9 +225,9 @@ class ChromeTests(unittest.TestCase):
         code, result = self.run_launcher("--fallback")
         self.assertEqual(code, 0)
         argv = json.loads(self.record.read_text())["argv"]
-        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-6")
         self.assertEqual(argv[argv.index("--effort") + 1], "high")
-        self.assertEqual((result["model"], result["effort"]), ("claude-opus-5-5", "high"))
+        self.assertEqual((result["model"], result["effort"]), ("claude-opus-5-6", "high"))
 
     def test_model_error_and_nonzero_exit(self):
         cases = [

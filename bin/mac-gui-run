@@ -8,11 +8,25 @@
 # job in the gui/<uid> domain runs in the desktop session, whose keychain is
 # unlocked, so it signs without the login password. The job gets this shell's
 # environment and working directory.
+#
+# Refuses osascript and sfltool, in an argument or in a script passed as one: they open
+# a permission or password dialog that only the user can answer. MAC_PROMPT_OK=1
+# allows them when the user is at the Mac and agreed.
 set -euo pipefail
 
 if (( $# == 0 )); then
   echo 'usage: mac-gui-run <command> [args...]' >&2
   exit 2
+fi
+prompts='(^|[^[:alnum:]_.-])(osascript|sfltool)([^[:alnum:]_.-]|$)'
+if [[ ${MAC_PROMPT_OK:-} != 1 ]]; then
+  for arg in "$@"; do
+    if [[ $arg =~ $prompts ]] || { [[ -f $arg ]] && grep -qIE "$prompts" "$arg"; }; then
+      echo "mac-gui-run: refused, osascript or sfltool can open a dialog on the Mac: ${arg:0:80}" >&2
+      echo 'If the user is at the Mac and agreed, set MAC_PROMPT_OK=1 on the Mac, right before mac-gui-run.' >&2
+      exit 4
+    fi
+  done
 fi
 if [[ $(uname -s) != Darwin ]]; then
   echo 'mac-gui-run: runs on macOS only' >&2

@@ -46,14 +46,14 @@ class ReviewModelTest(unittest.TestCase):
 
     def test_opus_default_has_only_read_tools_and_requires_a_current_result(self):
         command = helper.opus_command(self.home)
-        for option, value in (('--tools', 'Read,Glob,Grep'), ('--model', 'claude-opus-5-5'),
+        for option, value in (('--tools', 'Read,Glob,Grep'), ('--model', 'claude-opus-5-6'),
                               ('--effort', 'high'), ('--permission-mode', 'dontAsk')):
             self.assertEqual(command[command.index(option)+1], value)
         self.assertIn('--strict-mcp-config', command)
         self.assertIn('--no-session-persistence', command)
         events = self.home / 'events.jsonl'
         result = dict(type='result', subtype='success', is_error=False,
-                      result='VERDICT: APPROVE', modelUsage={'claude-opus-5-5': {}})
+                      result='VERDICT: APPROVE', modelUsage={'claude-opus-5-6': {}})
         for override in ({'is_error': True}, {'modelUsage': {'other': {}}}, {'type': 'assistant'}, {}):
             with self.subTest(override=override):
                 events.write_text(json.dumps({**result, **override}) + '\n')

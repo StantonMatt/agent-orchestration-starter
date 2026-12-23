@@ -255,7 +255,7 @@ class RoundContextTest(unittest.TestCase):
         (self.repo / 'extra.py').write_text('added = True\n')
 
         def runner(command, repo, events, *_):
-            self.assertEqual(command[command.index('--model') + 1], 'claude-opus-5-5')
+            self.assertEqual(command[command.index('--model') + 1], 'claude-opus-5-6')
             if '--round' not in sys.argv:
                 self.assertIn('+value = 2', (events.parent / 'staged.patch').read_text())
                 diff = (events.parent / 'worktree.patch').read_text()
@@ -267,7 +267,7 @@ class RoundContextTest(unittest.TestCase):
                 self.assertIn('+added = True', (events.parent / 'worktree.patch').read_text())
                 (repo / 'extra.py').unlink()
             events.write_text(json.dumps(dict(type='result', subtype='success', is_error=False,
-                modelUsage={'claude-opus-5-5': {}}, result='VERDICT: APPROVE')) + '\n')
+                modelUsage={'claude-opus-5-6': {}}, result='VERDICT: APPROVE')) + '\n')
             return subprocess.CompletedProcess(command, 0, stderr='')
 
         with patch.object(h, 'acquire_agent_slot', return_value=None), patch.object(h, 'run_review', runner):

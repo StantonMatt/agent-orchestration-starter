@@ -65,7 +65,8 @@ add_mapping instructions .claude/agent-instructions
 # CLI workers and reviewers load these directly even without hook registration.
 add_mapping hooks/agent_slot.py .claude/hooks/agent_slot.py
 add_mapping hooks/orchestration_mode.py .claude/hooks/orchestration_mode.py
-sources_check=("$repo_dir/instructions/modes/astra-led.md" "$repo_dir/instructions/modes/neon-led.md")
+sources_check=("$repo_dir/instructions/modes/astra-led.md" "$repo_dir/instructions/modes/neon-led.md" \
+               "$repo_dir/instructions/modes/orchestration.md")
 for agent in scout worker designer advisor reviewer; do
   add_mapping "agents/$agent.md" ".claude/agents/$agent.md"
 done
@@ -143,8 +144,8 @@ if $with_codex_rules; then
 fi
 if $with_hooks; then
   for hook in background_job_guard.py scratch_delete_guard.py signin_handoff_check.py chrome_tab_cleanup_check.py \
-              secret_file_guard.py brief_signin_guard.py executor_call_guard.py antigravity_idle_stop.py \
-              gemini_rules.py tests; do
+              secret_file_guard.py brief_signin_guard.py placement_guard.py executor_call_guard.py \
+              antigravity_idle_stop.py gemini_rules.py tests; do
     add_mapping "hooks/$hook" ".claude/hooks/$hook"
   done
   # Configuration is merged, not symlinked over an existing settings file.
