@@ -11,7 +11,7 @@ Invocation: `$review-fix-loop` (Codex) or `/review-fix-loop` (Claude Code), opti
 
 ## Budget and grades
 
-- Default: **3 rounds total**. If round 3 ends with a blocker or should still open with evidence, decide yourself whether to extend to **5**: extend when more rounds are likely to resolve it, and do not ask the user first. Never extend a presentation-only change (layout, styling or copy on existing screens, with no data, permission or money logic) past round 3; what is still open after it follows "Outcomes and report". The user can also ask for more rounds. Execution failures are not completed review rounds; retain the budget and ledger when retrying.
+- Default: **3 rounds total**. If round 3 ends with a blocker or should still open with evidence, decide yourself whether to extend to **5**: extend when more rounds are likely to resolve it. Don't extend a presentation-only change (layout, styling or copy on existing screens, with no data, permission or money logic). When the rounds run out without an approval, [the lead decides](#the-lead-decides). The user can also ask for more rounds. Execution failures are not completed review rounds; retain the budget and ledger when retrying.
 - Stop early when a round returns only nits. Declined nits and comment/doc/format-only fixes need no new round.
 - **blocker:** the intended case is wrong. **should:** a real bug callers will hit within the intent; security or data-loss defects in the changed behavior are at least should. **nit:** everything else.
 - Re-grade every finding yourself. Another path, a rare case, a small cost or a missing test is a nit, whatever label it arrived with; the security/data-loss floor still applies, and so does a missing test for a change to money, auth or data writes that has none.
@@ -21,9 +21,9 @@ Invocation: `$review-fix-loop` (Codex) or `/review-fix-loop` (Claude Code), opti
 
 Read [references/reviewer-runtimes.md](references/reviewer-runtimes.md) for commands, round context, native prompts and failure handling.
 
-Use the CLI helper for each fresh read-only Opus pass. The helper checks fingerprints before and after, holds a slot and manages cleanup. Use its snapshot route with a fresh Opus reviewer where the CLI lacks Claude access. In confirmed Codex only mode, or when your mode file makes Astra the reviewer, use the helper's explicit `--codex-only` route with that row's `--effort`. Never change providers when the user required a specific reviewer. Treat any unavailable required selection as blocked.
+Use the CLI helper for each fresh read-only pass. It checks fingerprints before and after, holds a slot and manages cleanup. The Authoritative reviewer row in your Models table picks the reviewer: Opus is the helper's default; for Astra add `--astra --use-cli-config` and that row's `--effort`. A change is sensitive when it touches auth, permissions, security, money, data migrations or anything a person's safety depends on. Keep the same reviewer in every round. Use the snapshot route with a fresh Opus reviewer where the CLI lacks Claude access. When Astra can't run because Codex is out or OpenAI's safety filter stopped the round, run that round with Opus and say so. Never change providers when the user required a specific reviewer. Treat any unavailable required selection as blocked.
 
-Never switch routes to evade findings, stale inputs (code `3`), stalls (code `5`) or other execution failures. Never substitute your own review.
+Otherwise never switch routes to evade findings, stale inputs (code `3`), stalls (code `5`) or other execution failures. Never substitute your own review.
 
 ## Scope and preflight
 
@@ -45,13 +45,13 @@ For a large change (about 800 production or 1,500 total changed lines), run a ro
 2. Freeze the tree. Round 1 uses a **new reviewer with no history**, given the intent/scope/checks brief and policy below. Save its reviewed-tree state and complete final message.
 3. Validate before/after fingerprints and each finding, rerunning any reproduction the reviewer gave; one that does not show the failure is evidence to disagree. Fix only what you agree with; re-grade and update the ledger. Disagree with evidence, never just to end the loop. An item still disputed after two replies goes to a [tiebreak](#tiebreak), not to the user.
 4. Prefer deleting or narrowing over new locks, caches, helpers or options. Fix the case that happened; fix a sibling only when the same defect is in **changed code**. Add one focused test that fails without the fix only when the intent needs it. Decline out-of-scope work or nits in one line and list them as follow-ups.
-5. Run affected checks, `git diff --shortstat`, and count untracked files/lines as well. From round 2 the helper reports `review_growth` against round 1. When it is exceeded, cut review-driven growth first, then re-measure with `--estimate-only` against `round_one_size` in the previous review state. If it still exceeds, don't start another round or extend the budget: the outcome is needs user, showing round-1 and current sizes and the findings that drove the growth.
+5. Run affected checks, `git diff --shortstat`, and count untracked files/lines as well. From round 2 the helper reports `review_growth` against round 1. When it is exceeded, cut review-driven growth first, then re-measure with `--estimate-only` against `round_one_size` in the previous review state. If it still exceeds, don't start another round or extend the budget yourself: [the lead decides](#the-lead-decides), from the round-1 and current sizes and the findings that drove the growth.
 6. Start another round only within budget when a blocker/should is open, behavior changed, or approval does not cover the current behavior diff. Comment/doc/format-only fixes and declined nits need none. Neither does a change of about 100 changed production lines or fewer whose round 1 found no blocker, when each should-fix stays within its finding and you verify it by rerunning its reproduction or focused test; record that in the ledger.
 7. Rounds 2+ use a **new reviewer process/agent, never resumed**. Send the round-1 brief, ledger, and delta since the **previous reviewed tree**. Check open ids and changed code only; mark every old id `resolved` or `still open: <reason>`. New findings must be in changed code. Read surrounding context as needed; nested repo/submodule fallback paths are reviewed fully. Freeze and fingerprint every round.
 
 ## Review policy (both routes, every round)
 
-Hold to the smallest change. Flag code, tests or guards the intent does not need; extra tests, defensive guards and new mechanisms are findings too. Don't ask for tests of rare paths or hypothetical cases; a missing test is a nit unless the change touches money, auth or data writes and has none. Skip style unless it hides a bug. Use the grades above and report every finding within the round's scope, with concrete evidence. For each blocker or should, run something that shows the failure (a test, script or command that cannot change review inputs) and quote the command and the part of its output that shows it; when nothing can be run, give the exact code path and say why. Required output:
+Hold to the smallest change. Flag code, tests or guards the intent does not need; extra tests, defensive guards and new mechanisms are findings too. Don't ask for tests of rare paths or hypothetical cases; a missing test is a nit unless the change touches money, auth or data writes and has none. Skip style unless it hides a bug. For Astra the helper adds that a blocker or should must be something an ordinary user will reach in normal use, except for security defects and lost user data; hold its findings to that when you re-grade. Use the grades above and report every finding within the round's scope, with concrete evidence. For each blocker or should, run something that shows the failure (a test, script or command that cannot change review inputs) and quote the command and the part of its output that shows it; when nothing can be run, give the exact code path and say why. Required output:
 
 ```text
 VERDICT: APPROVE or VERDICT: CHANGES
@@ -74,16 +74,28 @@ When you and the reviewer still disagree about an item after two replies, consul
 
 - **Sides with the reviewer:** the item takes the tiebreaker's grade; fix a blocker/should and review again within budget.
 - **Sides with you:** mark it `declined: tiebreak, <one line>` and list it with the downgraded findings in the report.
-- **Unclear ruling, or no tiebreaker can run:** needs user.
+- **Unclear ruling, or no tiebreaker can run:** [the lead decides](#the-lead-decides).
 
 A tiebreak is not a review round and cannot approve the loop. The ruling stands unless new evidence appears.
+
+## The lead decides
+
+Never ask the user how to continue a review, and never leave work waiting on that answer. The lead is the main session of the thread that coordinates this work, such as the one that launched your thread or gives its final OK; when there is none, it is you. Send another thread's lead both sides in 2–3 lines each, the sizes and your recommendation with `t3_thread_send`, and carry on with work that doesn't depend on the answer. If it can't be reached, decide yourself. The lead picks one:
+
+- **Another round**, one at a time and at most two beyond the budget (one for a presentation-only change), when the open findings are fixed or a fix is clear.
+- **Accept the growth** when the findings justify it, and continue within the budget.
+- **Rule on a disputed finding** from the evidence, as a tiebreak would. In doubt about security, money or lost data, the finding stands.
+- **Cut or split out** the part that keeps failing, and start a new loop on what is left.
+- **Hold** the change and move on to other work.
+
+The lead's decision is not an approval: nothing is committed or pushed until the change meets **approved** below. Record the decision and its reason in the ledger and the report.
 
 ## Outcomes and report
 
 Read the **whole** final message. The helper's `clean` flag is only a heuristic; missing output, incomplete coverage, ambiguous text, execution failure or stale inputs cannot approve. Findings outrank clean-sounding prose. Legacy unformatted output needs an unambiguous reviewer approval; do not infer it from silence.
 
 - **approved:** reviewer APPROVE covers the current behavior diff, or a small change's should-fixes were verified under Rounds step 6; either way no open blocker/should and no concern of your own. Comment/doc/format-only fixes and declined nits need no new round.
-- **needs user:** a tiebreak gives no clear ruling or cannot run, or the budget ends with a blocker/should open (after round 5, or after round 3 when you judged more rounds would not help), or `review_growth` still exceeds after cutting. Show both sides in 2–3 lines each and ask through the harness question tool (`AskUserQuestion` in Claude Code, `request_user_input` in Codex). Budget end is not approval; do not commit/push. If a nits-only round lacks approval, stop and report needs user rather than manufacturing approval or another round.
+- **held:** the lead held the change. Report what is still open and where the work is; no commit/push. Budget end is not approval, and neither is a nits-only round without one: that goes to [the lead](#the-lead-decides) too.
 - **execution blocked:** review cannot complete validly. Report events path, relevant error text and coverage limits; no commit/push.
 
 Report rounds, model, diff size before/after (including untracked), fixed and declined findings with reasons, validation and outcome. List first, under its own heading, every finding the reviewer graded blocker or should that you downgraded or declined, with both grades and your evidence; in a PR/MR, add those ids to the review line as `downgraded: S<ids>`. Reviews can take minutes: run in the background, retain the handle, wait for completion, and give short milestone updates.

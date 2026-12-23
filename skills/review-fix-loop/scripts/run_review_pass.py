@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one fresh Opus review pass, or Astra in Codex-only mode."""
+"""Run one fresh Opus review pass, or Astra with --astra."""
 
 from __future__ import annotations
 
@@ -665,7 +665,7 @@ MISSING_REVIEW_RETURN_CODE = 4
 STALLED_RETURN_CODE = 5
 # Reviewers must never write review inputs, whatever the user's default sandbox is.
 REVIEW_SANDBOX_MODE = "read-only"
-REVIEW_MODEL = "claude-opus-5-5"
+REVIEW_MODEL = "claude-opus-5-6"
 CODEX_REVIEW_MODEL = "gpt-6.3-astra"
 REVIEW_REASONING_EFFORT = "high"
 REVIEW_DEVELOPER_INSTRUCTIONS = (
@@ -686,15 +686,24 @@ REVIEW_DEVELOPER_INSTRUCTIONS = (
     "S<n> [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion>. "
     "Use stable ids S1, S2, ...; APPROVE means no open blocker/should. State incomplete coverage explicitly."
 )
+# Astra grades rare cases as must-fix. On the same four changes it listed 43 to Opus's 11, and 28 with this (2026-12-22).
+ASTRA_GRADING = (
+    " Grade by what will really happen, not by what you can reproduce. Every blocker or should must say, "
+    "in one sentence, how an ordinary user reaches it in normal use within the first weeks. "
+    "If it needs unusual input, a damaged file, a full list, exact timing, a crafted request or a sequence few people would follow, "
+    "it is a nit even with a working reproduction. "
+    "Exception: security defects and lost user data stay at least should, however they are reached. A blocker breaks the main case the brief describes for most of its users. "
+    "If one cause explains several findings, report it once. List at most five nits, the most useful ones."
+)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".", help="Repository root to review.")
-    parser.add_argument("--codex-only", action="store_true",
-                        help="Use the Codex-only reviewer when Claude is unavailable.")
+    parser.add_argument("--astra", "--codex-only", dest="codex_only", action="store_true",
+                        help="Review with Astra through Codex instead of Opus.")
     parser.add_argument("--effort", choices=("high", "xhigh"), default=REVIEW_REASONING_EFFORT,
-                        help="Reviewer reasoning effort; a mode file may set xhigh.")
+                        help="Reviewer reasoning effort; the Models table picks it.")
     parser.add_argument(
         "--output-dir",
         help="Parent directory outside the repository for unique pass directories.",
@@ -744,7 +753,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--persist-session",
         action="store_true",
-        help="Persist the Codex-only review session. Opus reviews are always ephemeral.",
+        help="Persist the Astra review session. Opus reviews are always ephemeral.",
     )
     args = parser.parse_args()
     if not 0 <= args.stall_minutes < float("inf"):
@@ -1168,7 +1177,7 @@ def review_growth_warning(growth: dict) -> str:
     return ("review-driven growth: "
             f"production {one['production_lines']} → {now['production_lines']} ({growth['production_delta']:+d}), "
             f"total {one['changed_lines']} → {now['changed_lines']} ({growth['total_delta']:+d}) since round 1; "
-            "cut review-driven growth; if it still exceeds, stop and ask the user (see SKILL.md)")
+            "cut review-driven growth; if it still exceeds, the lead decides (see SKILL.md)")
 
 
 def report_review_growth(state: dict, scope: dict):
@@ -1248,7 +1257,7 @@ def prepare_round(repo: Path, output_dir: Path, args, fingerprint: str,
     state["context_path"] = str(context_path)
     state_path = output_dir / "review-state.json"
     state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    instructions = REVIEW_DEVELOPER_INSTRUCTIONS
+    instructions = REVIEW_DEVELOPER_INSTRUCTIONS + ASTRA_GRADING  # only the Astra route uses these
     if brief or previous or nested:
         instructions += f"\nBefore reviewing, read and follow the round scope and all referenced artifacts in {context_path}."
     return state, instructions

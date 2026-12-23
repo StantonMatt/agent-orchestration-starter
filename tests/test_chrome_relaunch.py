@@ -68,7 +68,7 @@ class DecisionTest(unittest.TestCase):
     def test_claude_chrome_and_apt_patterns(self):
         match = relauncher.CLAUDE_CHROME.search
         self.assertTrue(match('123 python3 /home/u/.claude/skills/claude-chrome/scripts/run_chrome.py --brief b'))
-        self.assertTrue(match('456 claude -p --chrome --model claude-sonnet-5-5'))
+        self.assertTrue(match('456 claude -p --chrome --model claude-sonnet-5-6'))
         self.assertTrue(match('456 /home/u/.local/bin/claude -p --chrome'))
         self.assertFalse(match('789 /home/u/.local/bin/claude remote-control --name x --no-chrome'))
         self.assertFalse(match('790 /opt/google/chrome/chrome --type=renderer'))

@@ -7,8 +7,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = ROOT / 'instructions/CLAUDE.md'
-MODES = ('Codex + Claude', 'Claude only', 'Codex only')
+MODES = ('Codex + Claude', 'Claude only')
+MODE_FILES = ('instructions/modes/astra-led.md', 'instructions/modes/neon-led.md')  # tables with a third column
 ADVISORS = 'Advisors'
+IMPLEMENTATION = 'Implementation (separate parts)'
+DESIGNER = 'Designer (second direction)'
 MODEL_ID = re.compile(r'\b(?:gpt-\d[\w.-]*|gemini-\d[\w.-]*|claude-(?:opus|fable|haiku|sonnet)-\d[\w.-]*)\b')
 DISPLAY_NAME = re.compile(r'\b(Opus|Fable|Haiku|Sonnet|Sol|Terra|Astra) (\d+(?:\.\d+)*)\b')
 # Only add (repo-relative file, model ID) pairs for intentional historical examples.
@@ -28,7 +31,7 @@ ROLE_PHRASES = (
     (re.compile(r'`reviewer`'), lambda sentence: [('Authoritative reviewer', MODES)]),
     (re.compile(r'`advisor`'), lambda sentence: [(ADVISORS, MODES), ('Review tiebreaker', MODES)]),
     (re.compile(r'`scout`'), lambda sentence: [('Scout', MODES)]),
-    (re.compile(r'`designer`'), lambda sentence: [('Designer', MODES),
+    (re.compile(r'`designer`'), lambda sentence: [(DESIGNER, MODES),
                                                   ('3D art director', MODES), ('Product review', MODES)]),
     (re.compile(r'`claude-chrome`'), lambda sentence: [('Chrome worker', ('Claude only',))] + (
         [('claude-chrome fallback', ('Codex + Claude',))] if CHROME_FALLBACK.search(sentence) else [])),
@@ -47,18 +50,18 @@ def table_match(text):
     return section.start(1) + table.start(), section.start(1) + table.end()
 
 
-def parse_models(text):
+def parse_models(text, modes=MODES):
     start, end = table_match(text)
     lines = text[start:end].splitlines()
     cells = lambda line: [cell.strip().replace('`', '') for cell in line.strip('|').split('|')]
-    if cells(lines[0]) != ['Role'] + list(MODES):
-        raise AssertionError('Models table: expected Role and the three mode columns')
+    if cells(lines[0]) != ['Role'] + list(modes):
+        raise AssertionError('Models table: expected columns Role, ' + ', '.join(modes))
     rows = {}
     for line in lines[2:]:
         parts = cells(line)
-        if len(parts) != 4 or parts[0] in rows:
+        if len(parts) != len(modes) + 1 or parts[0] in rows:
             raise AssertionError('Models table: malformed or duplicate row: ' + line)
-        rows[parts[0]] = dict(zip(MODES, parts[1:]))
+        rows[parts[0]] = dict(zip(modes, parts[1:]))
     return rows
 
 
@@ -69,7 +72,7 @@ def choices(rows, role, mode='Codex + Claude'):
     pairs = re.findall('(' + MODEL_ID.pattern + r')`?\s+(high|xhigh|medium)\b', cell)
     if len(pairs) != len(MODEL_ID.findall(cell)):
         raise AssertionError('Models table: missing effort for {} / {}: {}'.format(role, mode, cell))
-    if not pairs and cell != '—' and role != 'Main session (orchestrator)':
+    if not pairs and cell != '—':
         raise AssertionError('Models table: missing model for {} / {}: {}'.format(role, mode, cell))
     return pairs
 
@@ -92,7 +95,7 @@ def assert_markdown_models(path, text, known):
 
 def rule_files():
     """Rule files whose prose names models for roles (the Models table itself is blanked out)."""
-    files = [*ROOT.glob('instructions/*.md'), *ROOT.glob('agents/*.md'),
+    files = [*ROOT.glob('instructions/*.md'), ROOT / 'instructions/modes/orchestration.md', *ROOT.glob('agents/*.md'),
              *ROOT.glob('skills/**/SKILL.md'), *ROOT.glob('skills/**/references/*.md')]
     return sorted(file.relative_to(ROOT).as_posix() for file in files)
 
@@ -184,50 +187,40 @@ class ModelTableTest(unittest.TestCase):
                       for model, effort in choices(self.rows, role, mode)}
 
     def test_roles_and_advisor_counts(self):
-        required = {'Main session (orchestrator)', 'Implementation', 'Tests and mechanical work', 'Chrome worker',
-                    'claude-chrome fallback', 'Scout', 'Designer', '3D builder', '3D art director',
-                    ADVISORS, 'Authoritative reviewer',
-                    'Review tiebreaker', 'Complex work', 'Product review', 'Server-side implementation',
-                    'Performance and code reduction'}
+        required = {'Main session', IMPLEMENTATION, 'Tests and mechanical work', 'Chrome worker',
+                    'claude-chrome fallback', 'Scout', DESIGNER, '3D art director', ADVISORS,
+                    'Authoritative reviewer', 'Review tiebreaker', 'Product review'}
         self.assertEqual(set(self.rows), required)
-        for mode, count in zip(MODES, (4, 3, 2)):
+        for mode, count in zip(MODES, (3, 2)):
             self.assertEqual(len(choices(self.rows, ADVISORS, mode)), count, mode)
 
-    def test_astra_led(self):
-        astra = parse_models((ROOT / 'instructions/modes/astra-led.md').read_text())
-        self.assertEqual(set(astra), set(self.rows) - {'Server-side implementation'})
-        for mode in MODES:
-            for role in astra:
-                choices(astra, role, mode)
-            for role in (ADVISORS, 'Authoritative reviewer', 'Performance and code reduction'):
-                self.assertEqual(choices(astra, role, mode), choices(self.rows, role, mode))
-            self.assertEqual(choices(astra, '3D art director', mode), choices(astra, 'Product review', mode))
-            self.assertEqual(choices(astra, '3D builder', mode), choices(astra, 'Designer', mode))
-        for mode in ('Codex + Claude', 'Codex only'):
-            self.assertEqual(choices(astra, 'Implementation', mode), choices(astra, 'Tests and mechanical work', mode))
-            self.assertEqual(choices(astra, 'Main session (orchestrator)', mode), choices(astra, 'Designer', mode))
+    def test_mode_file_tables(self):
+        for path in MODE_FILES:
+            rows = parse_models((ROOT / path).read_text(), MODES + ('Codex only',))
+            for role in rows:
+                for mode in rows[role]:
+                    for model, _ in choices(rows, role, mode):
+                        self.assertIn(model, self.known, path + ': ' + role)
+        # The review helper's --astra route reviews at its default effort in Astra-led mode.
+        astra = parse_models((ROOT / MODE_FILES[0]).read_text(), MODES + ('Codex only',))
+        values = script_constants('skills/review-fix-loop/scripts/run_review_pass.py',
+                                  ('CODEX_REVIEW_MODEL', 'REVIEW_REASONING_EFFORT'))
+        for rows, mode in ((astra, 'Codex only'), (self.rows, 'Codex + Claude')):
+            self.assertIn((values['CODEX_REVIEW_MODEL'], values['REVIEW_REASONING_EFFORT']),
+                          choices(rows, 'Authoritative reviewer', mode))
 
     def test_agent_frontmatter(self):
-        roles = {'scout': ('Scout', 'Codex + Claude'), 'designer': ('Designer', 'Claude only'),
+        roles = {'scout': ('Scout', 'Codex + Claude'), 'designer': (DESIGNER, 'Claude only'),
                  'advisor': (ADVISORS, 'Codex + Claude'),
-                 'worker': ('Implementation', 'Claude only'),
+                 'worker': (IMPLEMENTATION, 'Claude only'),
                  'reviewer': ('Authoritative reviewer', 'Claude only')}
         self.assertEqual({file.stem for file in (ROOT / 'agents').glob('*.md')}, set(roles))
         for name, (role, mode) in roles.items():
             path = 'agents/' + name + '.md'
             frontmatter = (ROOT / path).read_text().split('---', 2)[1]
             fields = dict(re.findall(r'^(model|effort):\s*(\S+)\s*$', frontmatter, re.M))
-            self.assertEqual((fields['model'], fields['effort']), choices(self.rows, role, mode)[0],
-                             '{}: model/effort disagrees with {} / {}'.format(path, role, mode))
-        for role in ('Implementation', 'Tests and mechanical work'):
-            self.assertEqual(choices(self.rows, role), choices(self.rows, role, 'Claude only'))
-        self.assertEqual(choices(self.rows, 'Tests and mechanical work', 'Codex only'),
-                         choices(self.rows, 'Implementation', 'Codex only'))
-        # The Claude only Review tiebreaker is the advisor agent's default model.
-        advisor = (ROOT / 'agents/advisor.md').read_text().split('---', 2)[1]
-        self.assertEqual(re.search(r'^model:\s*(\S+)', advisor, re.M).group(1),
-                         choices(self.rows, 'Review tiebreaker', 'Claude only')[0][0],
-                         'Claude only Review tiebreaker must be the advisor default model')
+            self.assertIn((fields['model'], fields['effort']), choices(self.rows, role, mode),
+                          '{}: model/effort disagrees with {} / {}'.format(path, role, mode))
 
     def test_script_constants(self):
         path = 'skills/delegate-work/scripts/run_worker.py'
@@ -237,9 +230,7 @@ class ModelTableTest(unittest.TestCase):
                          choices(self.rows, 'Chrome worker')[0], path + ': CHROME disagrees with Models')
         for path, model, effort, role, mode in (
                 ('skills/review-fix-loop/scripts/run_review_pass.py', 'REVIEW_MODEL',
-                 'REVIEW_REASONING_EFFORT', 'Authoritative reviewer', 'Codex + Claude'),
-                ('skills/review-fix-loop/scripts/run_review_pass.py', 'CODEX_REVIEW_MODEL',
-                 'REVIEW_REASONING_EFFORT', 'Authoritative reviewer', 'Codex only'),
+                 'REVIEW_REASONING_EFFORT', 'Authoritative reviewer', 'Claude only'),
                 ('skills/claude-chrome/scripts/run_chrome.py', 'MODEL', 'EFFORT', 'Chrome worker', 'Claude only'),
                 ('skills/claude-chrome/scripts/run_chrome.py', 'FALLBACK_MODEL', 'FALLBACK_EFFORT',
                  'claude-chrome fallback', 'Codex + Claude'),
@@ -254,11 +245,6 @@ class ModelTableTest(unittest.TestCase):
         for mode in MODES:
             self.assertEqual(choices(self.rows, '3D art director', mode),
                              choices(self.rows, 'Product review', mode), mode)
-            self.assertEqual(choices(self.rows, 'Designer', mode), choices(self.rows, 'Complex work', mode))
-            self.assertEqual(choices(self.rows, '3D builder', mode), choices(self.rows, 'Complex work', mode))
-            model, effort = choices(self.rows, '3D builder', mode)[0]
-            self.assertEqual(effort, 'xhigh', mode)
-            self.assertEqual(model, choices(self.rows, 'Implementation', mode)[0][0], mode)
 
     def test_markdown_mentions(self):
         for file in sorted(ROOT.rglob('*.md')):
@@ -282,7 +268,7 @@ class ModelTableTest(unittest.TestCase):
                 'Designer': dict(zip(MODES, ('claude-opus-5-5 xhigh', 'same', 'gpt-6.2-astra xhigh')))}
         chrome = ('Chrome worker \\(Claude only\\) is claude-sonnet-5-5 high$')
         reviewer = ('Authoritative reviewer \\(Codex \\+ Claude\\) is gpt-6\\.1-sol high; '
-                    'Authoritative reviewer \\(Claude only\\) is claude-opus-5-5 high; ')
+                    'Authoritative reviewer \\(Claude only\\) is claude-opus-5-5 high$')
         for path, text, expected in (
                 ('skills/delegate-work/SKILL.md',
                  'In Claude only mode, Chrome tasks use Opus through the `claude-chrome` skill. In Codex + Claude '
@@ -313,20 +299,20 @@ class ModelTableTest(unittest.TestCase):
     def test_t3_json_examples(self):
         path = 'skills/delegate-work/references/t3-code.md'
         examples = re.findall(r'```json\n(.*?)\n```', (ROOT / path).read_text(), re.S)
-        routes = [('Implementation', 'Codex only', 'antigravity', 'thought_level'),
-                  ('Implementation', 'Codex + Claude', 'claudeAgent', 'effort'),
-                  ('Tests and mechanical work', 'Codex + Claude', 'claudeAgent', 'effort')]
+        routes = [(IMPLEMENTATION, 0, 'antigravity', 'thought_level'),
+                  (IMPLEMENTATION, 1, 'claudeAgent', 'effort'),
+                  ('Tests and mechanical work', 0, 'claudeAgent', 'effort')]
         self.assertEqual(len(examples), len(routes), path)
-        for example, (role, mode, provider, option) in zip(examples, routes):
+        for example, (role, choice, provider, option) in zip(examples, routes):
             target = json.loads(example)['target']
             self.assertEqual(target['providerInstanceId'], provider)
-            self.assertEqual((target['model'], target['options'][option]), choices(self.rows, role, mode)[0],
+            self.assertEqual((target['model'], target['options'][option]), choices(self.rows, role)[choice],
                              path + ': JSON model/effort disagrees with ' + role)
 
     def test_mismatch_is_rejected(self):
         path = 'skills/delegate-work/references/t3-code.md'
         text = (ROOT / path).read_text()
-        model = choices(self.rows, 'Implementation')[0][0]
+        model = choices(self.rows, IMPLEMENTATION)[0][0]
         # Mutate real example text in memory; leave the checkout untouched.
         bad_model = model + '-wrong'
         with self.assertRaisesRegex(AssertionError, re.escape(path) + r':\d+: ' + re.escape(bad_model)):

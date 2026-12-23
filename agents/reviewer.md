@@ -1,7 +1,7 @@
 ---
 name: reviewer
-description: Fresh read-only code reviewer on Opus 5.5 for the review-fix-loop native reviewer route when the CLI cannot reach Claude. Never edits files.
-model: claude-opus-5-5
+description: Fresh read-only code reviewer on Opus 5.6 for the review-fix-loop native reviewer route when the CLI cannot reach Claude. Never edits files.
+model: claude-opus-5-6
 effort: high
 disallowedTools: Edit, Write, NotebookEdit, Agent
 ---

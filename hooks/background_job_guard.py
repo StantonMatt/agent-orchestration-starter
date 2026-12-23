@@ -7,7 +7,9 @@ the session when they finish and they outlive the turn as orphans. Starting
 them with the Bash tool's run_in_background keeps them tracked. It also blocks a
 top-level fixed `sleep` of 30 seconds or more, which only wastes time, and a
 `pkill -f` whose pattern matches the command itself, which kills the calling
-shell instead of the target.
+shell instead of the target, a `pkill` or `killall` that would also stop processes
+another thread or service started, and `osascript` or `sfltool dumpbtm` over ssh,
+which open a permission or password dialog on the Mac.
 
 Inspects command text without running it. Job mentions count conservatively,
 except in plain read/search commands and heredoc bodies. Parse failures fall
@@ -15,8 +17,10 @@ back to scanning the raw command for a job and a detachment marker.
 """
 
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
 
 
@@ -323,25 +327,40 @@ SELF_KILL_REASON = (
     '`pkill -f \'[r]un_proof.py\'`, or find the PID with `pgrep -af \'[r]un_proof.py\'` '
     'and run `kill <pid>`.'
 )
-PREFIX = re.compile(r'sudo|env|nice|timeout|xargs|exec|-.*|\d+[smhd]?|[A-Za-z_]\w*=.*')
+PREFIX = re.compile(r'do|then|else|\{|sudo|env|nice|timeout|xargs|exec|-.*|\d+[smhd]?|[A-Za-z_]\w*=.*')
 REDIRECT = re.compile(r'(?:(?:(?<=\s)|^)\d+)?(?:&>>?|>&|>>?|<)\s*\S+')
 
+MAC_PROMPT = re.compile(
+    r'(?:^|[;&|(\n])\s*(?:timeout\s+\S+\s+|\w+=\S*\s+)*ssh\s[\s\S]*?(?<![\w.-])'
+    r'(?:osascript[\s\'",]+(?:-|<|\S+\.(?:scpt|applescript)\b)|sfltool[\s\'",]+dumpbtm)')
+SEARCH = re.compile(r'\b(?:grep|rg)\s[^;&|\n]*')
+MAC_PROMPT_REASON = (
+    'Blocked: osascript and `sfltool dumpbtm` open a permission or password dialog on the '
+    'Mac that only the user can answer. Use a command that needs no permission, such as '
+    '`lsappinfo front`, `pgrep -x` or `launchctl print`. If the user is at the Mac and '
+    'agreed to the dialog, put MAC_PROMPT_OK=1 in front of the command.'
+)
 
-def self_kill(event):
-    """`pkill -f PATTERN` (or `pgrep -f` with kill) whose pattern matches the command.
 
-    Linux pkill skips only itself, so it also matches the Bash tool's own
-    `bash -c` shell. Unparseable commands pass.
-    """
+def mac_prompt(event):
+    command = (event.get('tool_input') or {}).get('command')
+    return (event.get('tool_name') == 'Bash' and isinstance(command, str)
+            and 'MAC_PROMPT_OK=1' not in command and bool(MAC_PROMPT.search(SEARCH.sub('', command))))
+
+
+def process_commands(event):
+    """(tool, args, feeds_kill) for each pkill, killall and pgrep; unparseable commands pass."""
     command = (event.get('tool_input') or {}).get('command')
     if event.get('tool_name') != 'Bash' or not isinstance(command, str):
-        return False
+        return
     try:
-        plain, quoted = shell_syntax(drop_heredoc_bodies(command))
+        # "$(pgrep …)" runs its command like $(pgrep …), so drop the outer quotes.
+        plain, quoted = shell_syntax(re.sub(r'"(\$\([^()]*\))"', r'\1', drop_heredoc_bodies(command)))
     except Exception:
-        return False
-    kills = re.search(r'\bkill\b', command)
-    for segment in re.split(r'&&|\|\||\|&?|;|(?<![<>])&(?![>&])|[()\n]', plain):
+        return
+    parts = ['', '', *re.split(r'(&&|\|\||\|&?|;|(?<![<>])&(?![>&])|[()\n])', plain), '', '']
+    for index in range(2, len(parts) - 2, 2):
+        segment, before, after = parts[index], ''.join(parts[index - 2:index]), parts[index + 1:index + 3]
         try:
             words = shlex.split(restore_quotes(REDIRECT.sub(' ', segment), quoted))
         except ValueError:
@@ -349,9 +368,23 @@ def self_kill(event):
         while words and PREFIX.fullmatch(words[0]):
             words.pop(0)
         tool = words[0].rsplit('/', 1)[-1] if words else ''
-        if tool != 'pkill' and not (tool == 'pgrep' and kills):
+        if tool in ('pkill', 'killall', 'pgrep'):
+            # kill $(pgrep …) or pgrep … | xargs kill, with no filter in between
+            yield tool, words[1:], bool(
+                (after[0] == ')' and re.search(r'\bkill\b(?!\s+-0\b).*\$\($', before))
+                or re.match(r'\|&?\s*xargs\b.*\bkill\b(?!\s+-0\b)', ''.join(after)))
+
+
+def self_kill(event):
+    """`pkill -f PATTERN` (or `pgrep -f` with kill) whose pattern matches the command.
+
+    Linux pkill skips only itself, so it also matches the Bash tool's own
+    `bash -c` shell.
+    """
+    command = (event.get('tool_input') or {}).get('command')
+    for tool, args, _ in process_commands(event):
+        if tool == 'killall' or (tool == 'pgrep' and not re.search(r'\bkill\b', command)):
             continue
-        args = words[1:]
         full = any(a == '--full' or re.fullmatch(r'-[a-z]*f[a-z]*', a) for a in args)
         patterns = [a for a in args if not a.startswith('-')]
         if not full or not patterns:
@@ -365,11 +398,81 @@ def self_kill(event):
     return False
 
 
+FOREIGN_KILL_REASON = (
+    'Blocked: this would also stop processes that this thread did not start:\n{others}\n'
+    '{own}Stop only what you started, with `kill <pid>`, or `systemctl --user stop <unit>` '
+    'for your own unit. If one listed above is yours, such as a helper\'s leftover, confirm '
+    'that first and then kill its PID.'
+)
+SIGNAL = re.compile(r'-(?:\d+|(?:SIG)?[A-Z]{2,}\d*)|--signal=.*|-e|--echo')
+OWNER = re.compile(rb'(?:^|\0)(T3CODE_THREAD_ID|CLAUDE_CODE_SESSION_ID)=([^\0]+)')
+
+
+def owner(pid, key):
+    """The thread or session id in a process's environment, or in its nearest parent's
+    that has one: Chrome's children overwrite theirs."""
+    while pid > 1:
+        try:
+            with open(f'/proc/{pid}/environ', 'rb') as file:
+                found = dict(OWNER.findall(file.read()))
+            if found:
+                return found.get(key.encode(), b'').decode()
+        except PermissionError:
+            pass
+        with open(f'/proc/{pid}/stat') as file:
+            pid = int(file.read().rpartition(')')[2].split()[1])
+    return ''
+
+
+def foreign_kill(event):
+    """The reason to block a pkill, killall or pgrep-fed kill that reaches another
+    thread's processes, a service or an app, found by running the same search now.
+
+    T3 and Claude Code put their ids in the environment of all they start. Linux only.
+    """
+    key = 'T3CODE_THREAD_ID' if os.environ.get('T3CODE_THREAD_ID') else 'CLAUDE_CODE_SESSION_ID'
+    me = os.environ.get('T3CODE_THREAD_ID') or event.get('session_id')
+    if not me or not os.path.exists('/proc/self/environ'):
+        return None
+    own, others = [], []
+    for tool, args, feeds_kill in process_commands(event):
+        if (tool == 'pgrep' and not feeds_kill) or '-0' in args or any(re.search(r'\$[\w{(]|`', a) for a in args):
+            continue
+        if '--signal' in args:
+            del args[args.index('--signal'):args.index('--signal') + 2]
+        args = [a for a in args if not SIGNAL.fullmatch(a)]
+        if tool == 'killall':
+            args = ['-x', '|'.join(re.escape(a[:15]) for a in args if not a.startswith('-'))]
+        found = subprocess.run(['pgrep', *args], capture_output=True, text=True, timeout=3).stdout
+        for pid in map(int, found.split()):
+            try:
+                if os.stat(f'/proc/{pid}').st_uid != os.getuid():
+                    continue
+                who = owner(pid, key)
+                if who == me:
+                    own.append(str(pid))
+                    continue
+                with open(f'/proc/{pid}/cgroup') as file:
+                    unit = re.search(r'([^/]+\.service)$', file.read().strip())
+                with open(f'/proc/{pid}/cmdline', errors='replace') as file:
+                    line = file.read().replace('\0', ' ')[:80]
+                others.append(f'  {pid} ({"thread " + who if who else unit[1] if unit else "no thread id"}) {line}')
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    if not others:
+        return None
+    more = [f'  and {len(others) - 8} more'] if len(others) > 8 else []
+    return FOREIGN_KILL_REASON.format(
+        others='\n'.join(others[:8] + more),
+        own=f'This thread started: {" ".join(own)}. ' if own else '')
+
+
 def main():
     try:
         event = json.load(sys.stdin)
         reason = (REASON if should_deny(event) else SLEEP_REASON if long_sleep(event)
-                  else SELF_KILL_REASON if self_kill(event) else None)
+                  else SELF_KILL_REASON if self_kill(event)
+                  else MAC_PROMPT_REASON if mac_prompt(event) else foreign_kill(event))
         if reason:
             print(json.dumps({'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse',

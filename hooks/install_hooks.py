@@ -77,6 +77,7 @@ def planned_configs(home, repo, codex=False, t3=False):
             entry('background_job_guard.py', 'Bash'),
             entry('scratch_delete_guard.py', 'Bash'),
             entry('brief_signin_guard.py', 'Agent|mcp__t3-code__delegate_task'),
+            entry('placement_guard.py', 'mcp__t3-code__delegate_task'),
             entry('executor_call_guard.py', 'mcp__executor__execute|mcp__executor__call'),
         ],
         'Stop': [entry('signin_handoff_check.py')],

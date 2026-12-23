@@ -137,7 +137,7 @@ Never bulk-send, mark chats read unless asked, or suggest switching to
 
 Get `getAccountStatus({ account })` before preparing the action. Pass its
 `id` as `expectedAccountId` and `revision` as `expectedRevision`, along with
-`account` and `chat`, on `sendMessage`, `sendMedia` and `markRead`.
+`account` and `chat`, on `sendMessage`, `sendMedia`, `sendFile` and `markRead`.
 A settings change invalidates old
 approvals; if refused as stale, check status and show the fresh action for
 approval again. `sendMode: off` refuses sends and receipts; new numbers
@@ -148,10 +148,22 @@ Executor prompt but does not waive their approval rule above.
 The bridge refuses a send or read receipt within 3 seconds of the previous
 one on that number, so send several messages as separate `execute` calls.
 `sendMedia` takes `base64`, `kind` (`image`, `video`, `audio` or `document`),
-`mime`, `fileName` and optional `caption`, up to 2 MiB decoded per call. If
-larger, tell the user; don't bypass MCP with a direct upload. `markRead`
-takes `ids`, up to 200 message IDs in one chat. Never automatically retry an
-uncertain send, and never resend after either tool warns that the message
+`mime`, `fileName` and optional `caption`, up to 2 MiB decoded per call.
+`markRead` takes `ids`, up to 200 message IDs in one chat.
+
+For a file over 2 MiB, copy it (no symlinks or subfolders) into the bridge's
+configured `whatsapp-outbox` folder on the Executor host and call
+`checkFile({ fileName, kind })`, which refuses unsendable files before
+the user is asked. Then call `sendFile` with the returned `fileName`, `size`
+and `sha256`, plus `kind`, `mime` and optional `caption`; here `account` must
+be the sending number as `+digits`. Limits: `document` 500 MB, `video` 100 MB
+(H.264 MP4), `image` and `audio` 16 MB. Files go out unchanged; send a file
+over its kind's limit, or a video that isn't H.264, as a `document`. Delete
+your copy once the send is settled. Above 500 MB, tell the user; don't bypass
+MCP with a direct upload.
+
+An error that says nothing was sent is certain. Never automatically retry an
+uncertain send, and never resend after a tool warns that the message
 was sent. Check `readMessages` in that account and chat for the
 outgoing text/media and time; a missing local result does not prove failure.
 If still unclear, report it rather than risk a duplicate.

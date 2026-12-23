@@ -27,6 +27,7 @@ class InstallTest(unittest.TestCase):
         self.write_repo('instructions/AGENTS.md', 'shared rules\n')
         self.write_repo('instructions/modes/astra-led.md', 'fixture mode\n')
         self.write_repo('instructions/modes/neon-led.md', 'fixture mode\n')
+        self.write_repo('instructions/modes/orchestration.md', 'fixture rules\n')
         for agent in AGENTS:
             self.write_repo(f'agents/{agent}.md', f'{agent}\n')
         for skill in SKILLS:
@@ -260,7 +261,7 @@ class InstallTest(unittest.TestCase):
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
         for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
                      'chrome_tab_cleanup_check.py', 'secret_file_guard.py', 'agent_slot.py', 'antigravity_idle_stop.py',
-                     'scratch_delete_guard.py', 'gemini_rules.py'):
+                     'scratch_delete_guard.py', 'placement_guard.py', 'gemini_rules.py'):
             self.assert_link(f'.claude/hooks/{hook}', f'hooks/{hook}')
         data = json.loads(settings.read_text())
         self.assertEqual(data['env'], existing['env'])
@@ -270,7 +271,7 @@ class InstallTest(unittest.TestCase):
         # The tab cleanup nudge reads Codex rollouts, so only Codex runs it.
         self.assertNotIn('chrome_tab_cleanup_check.py', json.dumps(data))
         self.assertTrue(data['hooks']['SubagentStart'][0]['hooks'][0]['command'].endswith("agent_slot.py' start"))
-        for guard in ('secret_file_guard.py', 'scratch_delete_guard.py'):
+        for guard in ('secret_file_guard.py', 'scratch_delete_guard.py', 'placement_guard.py'):
             self.assertIn(guard, json.dumps(data['hooks']['PreToolUse']))
         for relative in ('.codex/hooks.json', '.t3/codex-home/hooks.json'):
             hooks = json.loads((self.home / relative).read_text())['hooks']

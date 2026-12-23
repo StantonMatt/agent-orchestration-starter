@@ -4,11 +4,11 @@ A sanitized copy of a working agent setup for Claude Code, Codex and T3 Code on 
 
 ## Roles
 
-- **[Opus-led sessions](instructions/CLAUDE.md#models)** use the default table. Opus owns the UI and general implementation, Sonnet handles standalone tests and mechanical changes, and Neon handles server work, audits and optimization in T3.
+- **[Opus-led sessions](instructions/CLAUDE.md#how-to-work)** use the default table. Opus does the work itself and uses a helper only when it earns its cost. Astra reviews sensitive changes and drafts a second design direction, and Neon builds separate server parts, checks sound and video, and reads large document sets in T3.
 - **[Astra-led sessions](instructions/modes/astra-led.md#models)** keep implementation, backend, tests, design and complex research with Astra. Neon handles measured optimization and code reduction. Claude supplies independent review, art direction and scouting when available.
 - **[Neon-led sessions](instructions/modes/neon-led.md#models)** have Neon plan, brief, verify and integrate while Astra builds, tests, designs and reviews the product. Opus reviews code, Neon runs speed passes, Haiku scouts and Terra drives Chrome.
 
-Each linked table lists every role, model and effort for Codex + Claude, Claude only and Codex only. The [shared instructions](instructions/AGENTS.md#t3-code) direct T3 orchestrators to load the applicable rules. Five reusable [agent definitions](agents/) serve multiple roles. Existing sessions keep their selected model and effort. Persistent reasoning requires explicit opt-in for each task.
+Astra- and Neon-led sessions share the [delegation rules](instructions/modes/orchestration.md). Each mode's table lists every role, model and effort for Codex + Claude and Claude only; the Astra and Neon tables also cover Codex only. The [shared instructions](instructions/AGENTS.md#t3-code) direct T3 orchestrators to load the applicable rules. Five reusable [agent definitions](agents/) serve multiple roles. Existing sessions keep their selected model and effort. Persistent reasoning requires explicit opt-in for each task.
 
 ## Install or upgrade
 
@@ -36,18 +36,28 @@ Start a fresh session. To check the setup, ask the agent to report the main mode
 Keep credentials and private configuration outside the repository. No personal account, host or approval is supplied here. Only use a connected service when authorized for the relevant account and action.
 
 - **Provider availability.** The hook reads a fresh local router snapshot when `~/.local/state/router-orchestration/` exists. Otherwise it uses an explicit `ORCHESTRATION_MODE` or a legacy `Active setup` line in the installed Claude instructions, then the local dashboard at `http://127.0.0.1:8320/api/overview`. Set `ORCHESTRATION_MODE_URL` to use your own trusted endpoint. A missing or stale snapshot fails closed. With no dashboard, set `ORCHESTRATION_MODE` to `Codex + Claude`, `Claude only` or `Codex only` in the environment starting your agent. Never put credentials in a URL.
-- **Machines.** The compute pool starts empty. Use a local copy of [the role limits](config/compute-pool.json) and the [compute pool guide](skills/delegate-work/references/t3-code.md#compute-pool) with `--config` to add your own hosts. Monitor names, CI project rules, private previews, gateway and direct provider names are examples or local settings. For gateway discovery without an explicit active provider, set `CODEX_GATEWAY_HOST` to your exact host or `CODEX_GATEWAY_PORT` to override the CLIProxyAPI default of 8317.
+- **Machines.** The compute pool starts empty, so helpers run on this computer. See [Use a second computer](#use-a-second-computer). Monitor names, CI project rules, private previews, gateway and direct provider names are examples or local settings. For gateway discovery without an explicit active provider, set `CODEX_GATEWAY_HOST` to your exact host or `CODEX_GATEWAY_PORT` to override the CLIProxyAPI default of 8317.
 - **Chrome.** Set up the browser plugin and an authorized profile for Terra. See [Chrome setup](#chrome-setup), [dedicated Chrome](skills/agent-chrome/SKILL.md) and [Claude in Chrome](skills/claude-chrome/SKILL.md). The optional SMS helper expects a locally configured, paired `pneud`. Do not enable SMS forwarding without consent.
 - **Sign-in tools.** Set `STARTER_SIGNIN_TOOLS=1` only after authorizing and configuring the helpers. It enables the handoff and brief checks. It grants no access. Vault writes use the bundled shim with a restricted service account. The default vault is `Agents`. The local token file is `~/.config/op/agents-service-account.token`. Changing an existing password via CLI is disabled by default because it briefly exposes the password in process arguments. See [password changes](skills/delegate-work/references/chrome.md#saving-a-new-password) before opting in.
 - **Executor.** Gmail, WhatsApp and website login workflows require your own integrations. Set `EXECUTOR_ORG` and `EXECUTOR_LOGIN_APP` for vault login. Optionally specify `EXECUTOR_GOOGLE_ACCOUNT`, `EXECUTOR_URL` and `EXECUTOR_TOKEN_FILE`. Use a private mode-0600 token file. Gmail scheduling and staging commands referenced by the skill are optional external tools. Set `EXECUTOR_DIR` to your local Executor checkout for optional scripts and Docker Compose. Replace example email addresses with the exact authorized address.
 - **Email codes.** Set `EXECUTOR_ORG` and create a mode-0600 `~/.config/agents/email-code.json` with your Gmail app ID in `app`, an `accounts` map of authorized lowercase addresses to account IDs and optionally a `defaultAccount` from that map. The helper refuses unlisted accounts.
+
+### Use a second computer
+
+T3 Code can run helpers on another computer you own, while you keep working from this one. The [compute pool guide](skills/delegate-work/references/t3-code.md#compute-pool) has the full rules.
+
+1. Link the second computer in T3 Code with full access. Give it the same CLIs, logins, `heavy` and Git access, and SSH access from this computer without a password prompt.
+2. Add both computers to `hosts` in [config/compute-pool.json](config/compute-pool.json), each with its exact T3 name and a role: `dedicated` for a machine that only runs agents, `primary` for your workstation, `personal` for a laptop, which also needs `home_reference`: the T3 name of a computer that is always at home. For example, `{"env_label": "Build box", "ssh": "build-box", "role": "dedicated", "enabled": true}`. Keep your host names out of anything you publish.
+3. Run `python3 ~/.claude/skills/delegate-work/scripts/compute_pool.py --table`. It checks load, free RAM, memory pressure, swap and disk, and shows whether each computer has room and how many helpers it can take. A missing reading counts as no room.
+4. With the hooks installed, a Claude session's helper goes to the dedicated computer first: while it has room, `placement_guard.py` returns any helper sent without a computer. For one that must stay, the agent adds `Stays here: <reason>` to the brief. Chrome and Neon helpers are exempt.
+5. The helper works in its own worktree there and never commits. Its change comes back as a patch, which the main session applies, reviews and commits on this computer.
 
 ## Files
 
 - [delegate-work](skills/delegate-work/SKILL.md) covers delegation, design approval, verification and the CLI launchers. The [Models table](instructions/CLAUDE.md#models) selects the model for each role.
 - `skills/agent-chrome/` runs Sonnet in a dedicated Chrome with gateway and vault support when Terra cannot connect or in Claude only mode.
 - `skills/claude-chrome/` uses the Claude extension when a new tab needs an existing Chrome login. It requires a separate direct Claude login.
-- `skills/review-fix-loop/` runs fresh independent code reviews with Opus, or Astra when every Claude account is out.
+- `skills/review-fix-loop/` runs fresh independent code reviews: Opus by default, Astra for a Claude main session's sensitive changes, and either when the other is out.
 - `skills/hill-climb/`: measured improvement loops for performance, UI and eval targets.
 - `skills/catch-up/`: a read-only "catch me up" on an existing thread, including what changed outside it.
 - `skills/my-writing-style/`: writing voice and email formatting rules.
@@ -59,13 +69,15 @@ Keep credentials and private configuration outside the repository. No personal a
 - `agents/scout.md`: read-only research, worker prep and mechanical checks.
 - `agents/worker.md` covers Opus implementation and research, with Sonnet for standalone tests and mechanical work.
 - `agents/reviewer.md`: read-only reviewer for the review loop's native route.
-- `instructions/CLAUDE.md`: global Claude Code instructions, and the orchestration rules for whichever model runs a thread's main session.
+- `instructions/CLAUDE.md`: global Claude Code instructions. A Claude main session does the work itself and uses helpers when they earn their cost.
+- `instructions/modes/`: how Astra-led and Neon-led threads delegate, with the rules they share in `orchestration.md`.
 - `instructions/AGENTS.md`: shared global agent instructions.
 - `hooks/agent_slot.py`: machine-wide agent admission and slot limits.
 - `hooks/orchestration_mode.py` reports which providers are available: Codex (for Terra Chrome) and Claude. Run `python3 ~/.claude/hooks/orchestration_mode.py --status` to recheck. The line guides new assignments without changing account settings or moving running work.
 - `hooks/secret_file_guard.py`: Claude Code and Codex PreToolUse guard against reading Codex gateway credential files; register for `Bash|Read|NotebookRead|Grep` with `python3 ~/.claude/hooks/secret_file_guard.py` and a 5-second timeout. The T3 installer merges this registration into both Codex homes.
 - `hooks/signin_handoff_check.py`: Claude Code and Codex Stop check that nudges agents to do website steps in the user's accounts through the Chrome worker; skips hook continuations and allows human-only sign-in steps. Its text heuristic can miss unusual phrasing.
 - `hooks/scratch_delete_guard.py`: Claude Code, Codex and Antigravity (Neon) PreToolUse guard that blocks deleting the shared `~/.cache/agent-scratch` root, a folder above it, a project folder in it, a project's shared `reviews/` or `workers/` folder, or a scratch path a user systemd unit or LaunchAgent uses. Commands are read lexically; task subfolders and single files stay deletable.
+- `hooks/placement_guard.py`: Claude Code PreToolUse guard for `mcp__t3-code__delegate_task` that returns a helper meant for this computer while a dedicated host has room. With no hosts configured it lets every call through.
 - `hooks/antigravity_idle_stop.py`: Antigravity (Neon) Stop hook that keeps a turn going while a command the agent started still runs, so a T3 child doesn't end at "waiting for …" with no report; up to 5 times per turn.
 - `hooks/tests/`: slot, priority, orchestration mode, credential guard, and website hand-off regression tests.
 - `bin/heavy`: limits concurrent heavy jobs based on slots, RAM, and memory pressure.

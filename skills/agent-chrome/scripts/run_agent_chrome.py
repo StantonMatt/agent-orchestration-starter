@@ -19,10 +19,10 @@ import tempfile
 import time
 
 # Dedicated Chrome worker (Models in ~/.claude/CLAUDE.md).
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 # Fallback for a run that failed the task itself, selected with --fallback.
-FALLBACK_MODEL = "claude-opus-5-5"
+FALLBACK_MODEL = "claude-opus-5-6"
 FALLBACK_EFFORT = "high"
 TERMINATE_GRACE = 5.0
 SERVER = "agent-chrome"

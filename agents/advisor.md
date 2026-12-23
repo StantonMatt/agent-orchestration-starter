@@ -1,6 +1,6 @@
 ---
 name: advisor
-description: Independent second opinion at xhigh effort when the orchestrator is stuck or facing a hard-to-reverse decision. Runs on Fable 5.2 by default; use the opus override for an Opus 5.5 consultation. Read-only - it investigates and advises, never changes anything. Only use when the consultation triggers in CLAUDE.md apply.
+description: Independent second opinion at xhigh effort when the orchestrator is stuck or facing a hard-to-reverse decision. Runs on Fable 5.2 by default; use the opus override when Fable can't run. Read-only - it investigates and advises, never changes anything. Only use when the consultation triggers in CLAUDE.md apply.
 model: claude-fable-5-2
 effort: xhigh
 disallowedTools: Edit, Write, NotebookEdit, Agent

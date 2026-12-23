@@ -1,6 +1,6 @@
 # Astra-led mode
 
-A main session running on `gpt-6.3-astra` follows this file in place of three parts of `~/.claude/CLAUDE.md`: Orchestration mode, Models and the Neon bullet under Orchestration. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md` and `delegate-work`'s Neon server split and Server-side implementation row. Opus and Neon main sessions ignore it (Neon has `neon-led.md`), and children follow their brief.
+A main session running on `gpt-6.3-astra` follows this file and `~/.claude/agent-instructions/modes/orchestration.md` in place of two parts of `~/.claude/CLAUDE.md`: How to work and Models. Everything else there still applies. This file outranks routing elsewhere, such as the T3 Code bullet in `~/.claude/AGENTS.md`. Opus and Neon main sessions ignore it (Neon has `neon-led.md`), and children follow their brief.
 
 ## Orchestration mode
 
@@ -22,18 +22,18 @@ When using instructions from `~/.claude/agents/`, follow the body for the assign
 | Role | Codex + Claude | Claude only | Codex only |
 | --- | --- | --- | --- |
 | Main session (orchestrator) | `gpt-6.3-astra` xhigh | same | same |
-| Implementation | `gpt-6.3-astra` high | `claude-opus-5-5` high | same |
-| Tests and mechanical work | `gpt-6.3-astra` high | `claude-sonnet-5-5` high | same |
-| Complex work | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| Chrome worker | `gpt-6.1-terra` medium, then the Claude only worker on connection failure when a separate profile works | `claude-sonnet-5-5` medium through `agent-chrome` | `gpt-6.1-terra` medium |
-| `claude-chrome` fallback | `claude-opus-5-5` high | same | — |
+| Implementation | `gpt-6.3-astra` high | `claude-opus-5-6` high | same |
+| Tests and mechanical work | `gpt-6.3-astra` high | `claude-sonnet-5-6` high | same |
+| Complex work | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| Chrome worker | `gpt-6.1-terra` medium, then the Claude only worker on connection failure when a separate profile works | `claude-sonnet-5-6` medium through `agent-chrome` | `gpt-6.1-terra` medium |
+| `claude-chrome` fallback | `claude-opus-5-6` high | same | — |
 | Scout | `claude-haiku-5-5` xhigh | same | `gpt-6.1-terra` high |
-| Designer | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| 3D builder | `gpt-6.3-astra` xhigh | `claude-opus-5-5` xhigh | same |
-| 3D art director | `claude-opus-5-5` xhigh | same | `gpt-6.3-astra` xhigh |
-| Product review | `claude-opus-5-5` xhigh | same | `gpt-6.3-astra` xhigh |
-| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-5` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
-| Authoritative reviewer | `claude-opus-5-5` high | same | `gpt-6.3-astra` high |
+| Designer | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| 3D builder | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh | same |
+| 3D art director | `claude-opus-5-6` xhigh | same | `gpt-6.3-astra` xhigh |
+| Product review | `claude-opus-5-6` xhigh | same | `gpt-6.3-astra` xhigh |
+| Advisors | `claude-fable-5-2` xhigh, `claude-opus-5-6` xhigh, `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh | `claude-fable-5-2` xhigh, `claude-opus-5-6` xhigh, `gemini-4-neon` xhigh | `gemini-4-neon` xhigh, `gpt-6.3-astra` xhigh |
+| Authoritative reviewer | `claude-opus-5-6` high | same | `gpt-6.3-astra` high |
 | Review tiebreaker | `claude-fable-5-2` high | same | `gpt-6.3-astra` xhigh |
 | Performance and code reduction | `gemini-4-neon` xhigh | same | same |
 

@@ -1,7 +1,7 @@
 ---
 name: worker
-description: Claude worker for features, refactors, research, debugging and review fixes. Opus 5.5 high by default. Use the orchestration table for complex work and the Sonnet override for separate tests and mechanical tasks.
-model: claude-opus-5-5
+description: Claude worker for features, refactors, research, debugging and review fixes. Opus 5.6 high by default. Use the Sonnet override for separate tests and mechanical tasks.
+model: claude-opus-5-6
 effort: high
 disallowedTools: Agent
 ---

@@ -17,10 +17,10 @@ import tempfile
 import time
 
 # Claude only Chrome worker (Models in ~/.claude/CLAUDE.md).
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 # claude-chrome fallback, selected with --fallback.
-FALLBACK_MODEL = "claude-opus-5-5"
+FALLBACK_MODEL = "claude-opus-5-6"
 FALLBACK_EFFORT = "high"
 TERMINATE_GRACE = 5.0
 PREFIX = "mcp__claude-in-chrome__"

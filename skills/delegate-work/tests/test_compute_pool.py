@@ -246,6 +246,15 @@ class ComputePoolTest(unittest.TestCase):
         self.assertEqual(result[1]['role'], 'personal')
         self.assertFalse(result[1]['eligible_for_new_work'])
 
+    def test_main_without_labels_measures_every_enabled_host(self):
+        self.config['hosts'].append(dict(env_label='Off', ssh='off', role='dedicated', enabled=False))
+        self.config_path.write_text(json.dumps(self.config))
+        with patch.object(pool.socket, 'gethostname', return_value='dev-primary'), \
+                patch.object(pool, 'probe', return_value=reading()) as probe, \
+                redirect_stdout(io.StringIO()):
+            pool.main([])
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [None, 'dev-laptop'])
+
     def test_local_host_aliases_match_both_real_os_hostnames(self):
         for hostname, role, ssh in (('dev-desktop', 'primary', 'dev-primary'),
                                     ('dev-laptop.local', 'personal', 'dev-laptop')):

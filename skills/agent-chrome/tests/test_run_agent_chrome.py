@@ -200,9 +200,9 @@ class RunnerTests(unittest.TestCase):
                     self.assertIn(flag, argv)
                 self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
                 self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
-                self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-5")
+                self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5-6")
                 self.assertEqual(argv[argv.index("--effort") + 1], "medium")
-                self.assertEqual((result["model"], result["effort"]), ("claude-sonnet-5-5", "medium"))
+                self.assertEqual((result["model"], result["effort"]), ("claude-sonnet-5-6", "medium"))
                 settings = json.loads(argv[argv.index("--settings") + 1])
                 self.assertFalse(settings["fastMode"])
                 self.assertTrue(settings["disableAllHooks"])
@@ -223,11 +223,11 @@ class RunnerTests(unittest.TestCase):
         code, result = self.run_launcher("--fallback")
         self.assertEqual(code, 0)
         argv = json.loads(self.record.read_text())["argv"]
-        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("claude-opus-5-5", "high"))
-        self.assertEqual((result["model"], result["effort"]), ("claude-opus-5-5", "high"))
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("claude-opus-5-6", "high"))
+        self.assertEqual((result["model"], result["effort"]), ("claude-opus-5-6", "high"))
         with patch.object(runner, "prepare", side_effect=OSError("no chrome")):
             _, failed = self.run_launcher("--fallback")
-        self.assertEqual(failed["model"], "claude-opus-5-5")
+        self.assertEqual(failed["model"], "claude-opus-5-6")
 
     def test_mcp_config_is_private_scoped_and_deleted(self):
         code, result = self.run_launcher("--mode", "interactive")

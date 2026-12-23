@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -369,6 +370,84 @@ class BackgroundJobGuard(unittest.TestCase):
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(bash(cases[0][0])),
                                 capture_output=True, text=True, check=True)
         self.assertIn('[r]un_proof.py', json.loads(result.stdout)['hookSpecificOutput']['permissionDecisionReason'])
+
+    @unittest.skipUnless(os.path.exists('/proc/self/environ'), 'reads /proc')
+    def test_kill_reaching_other_threads(self):
+        tag = f'guardtest{os.getpid()}'
+        clean = {k: v for k, v in os.environ.items() if k not in ('T3CODE_THREAD_ID', 'CLAUDE_CODE_SESSION_ID')}
+
+        def start(name, **ids):
+            # The child drops its own ids, as Chrome's do, and is found through its parent's.
+            process = subprocess.Popen(
+                ['bash', '-c', 'env -u T3CODE_THREAD_ID -u CLAUDE_CODE_SESSION_ID python3 -c '
+                 '"import time; print(1, flush=True); time.sleep(60)" "$0"; :', f'{tag}-{name}.mjs'],
+                env={**clean, **ids}, stdout=subprocess.PIPE, start_new_session=True)
+            self.addCleanup(lambda: (os.killpg(process.pid, 9), process.wait(), process.stdout.close()))
+            process.stdout.readline()
+            return process.pid
+
+        mine = start('driver', T3CODE_THREAD_ID='me', CLAUDE_CODE_SESSION_ID='old-session')
+        theirs = start('driver', T3CODE_THREAD_ID='them')
+        start('own', T3CODE_THREAD_ID='me')
+        start('service')
+        pattern = f"'[g]{tag[1:]}-%s.mjs'"
+        driver, own, service = (pattern % name for name in ('driver', 'own', 'service'))
+        cases = [
+            # A cleanup that would also close other threads' browsers.
+            (f'cd /x\npkill -f {driver}; rm -f d.sock', True),
+            (f'pkill -9 -f {driver}', True),
+            (f'for i in 1; do sudo -n pkill --signal INT -f {driver}; done', True),
+            (f'kill -9 $(pgrep -f {driver})', True),
+            (f'kill "$(pgrep -f {driver})"', True),
+            (f'kill "$(pgrep -f "{driver[1:-1]}")"', True),
+            (f'echo "$(pgrep -f {driver})"', False),
+            (f'pgrep -f {driver} | xargs -r kill', True),
+            (f'pkill -f {service}', True),
+            (f'pkill -f {own}', False),
+            (f'pkill -P {theirs}', True),
+            (f'pkill -P {mine}', False),
+            (f'kill {mine}; pgrep -af {driver} || echo stopped', False),
+            (f'for p in $(pgrep -f {driver}); do test -d /proc/$p/cwd/x && kill $p; done', False),
+            (f'kill $(pgrep -f {driver} | grep -vx {theirs})', False),
+            (f'pkill -0 -f {driver}', False),
+            (f'kill -0 $(pgrep -f {driver})', False),
+            (f"ssh mac 'pkill -f {driver[1:-1]}'", False),
+            (f'pkill -f {tag}-none', False),
+            ('pkill -f "port=$p"', False),
+            (f'echo pkill -f {driver}', False),
+        ]
+        with patch.dict(os.environ, {'T3CODE_THREAD_ID': 'me'}):
+            for command, deny in cases:
+                with self.subTest(command=command):
+                    self.assertEqual(bool(guard.foreign_kill(bash(command))), deny)
+            reason = guard.foreign_kill(bash(cases[0][0]))
+            self.assertRegex(reason, rf'{theirs} \(thread them\)')
+            self.assertRegex(reason, rf'This thread started: (\d+ )*{mine}\b')
+            result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(bash(cases[0][0])),
+                                    capture_output=True, text=True, check=True)
+            self.assertIn('(thread them)', json.loads(result.stdout)['hookSpecificOutput']['permissionDecisionReason'])
+        # Outside T3 the session id decides.
+        with patch.dict(os.environ, clean, clear=True):
+            self.assertTrue(guard.foreign_kill({**bash(cases[0][0]), 'session_id': 'old-session'}))
+            self.assertIsNone(guard.foreign_kill({**bash(f'pkill -P {mine}'), 'session_id': 'old-session'}))
+
+    def test_mac_prompt(self):
+        cases = [
+            # A command that opens a "System Events" prompt on the Mac.
+            ('timeout 80 ssh -o BatchMode=yes dev-laptop "f=\\$(osascript -e \'tell application '
+             '\\"System Events\\" to name of first process whose frontmost is true\')"', True),
+            ('tar cf - . | timeout 80 ssh dev-laptop "osascript -e beep"', True),
+            ("ssh dev-laptop python3 - <<'E'\ncall('/usr/bin/sfltool','dumpbtm')\nE", True),
+            ("ssh dev-laptop 'bash -s' <<'E'\n/usr/bin/sfltool dumpbtm\nE", True),
+            ("MAC_PROMPT_OK=1 ssh dev-laptop 'osascript -e beep'", False),
+            ("ssh dev-laptop 'ps -axo comm | grep -E \"sfltool|osascript\"'", False),
+            ('grep -rn "osascript -e" docs', False),
+            ("ssh dev-laptop 'grep -rn \"osascript -e\" ~/Projects'", False),
+            ('git commit -m "Guard osascript over ssh and sfltool dumpbtm in scripts"', False),
+        ]
+        for command, deny in cases:
+            with self.subTest(command=command):
+                self.assertEqual(guard.mac_prompt(bash(command)), deny)
 
     def test_hook_protocol(self):
         denied = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(bash('ci-wait.sh 9 &')),
