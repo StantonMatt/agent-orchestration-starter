@@ -28,6 +28,7 @@ def load(name, relative):
 slot = load('portable_slot', 'hooks/agent_slot.py')
 heavy = load('portable_heavy', 'bin/heavy')
 mode = load('portable_mode', 'hooks/orchestration_mode.py')
+mode.PAUSE_FILE = Path('/nonexistent')
 worker = load('portable_worker', 'skills/delegate-work/scripts/run_worker.py')
 review = load('portable_review', 'skills/review-fix-loop/scripts/run_review_pass.py')
 chrome = load('portable_chrome', 'skills/claude-chrome/scripts/run_chrome.py')
@@ -121,7 +122,7 @@ class PortabilityTest(unittest.TestCase):
             first = {p.name: p.stat().st_ino for p in heavy.SLOTS_DIR.iterdir()}
             heavy.provision_locks()
             self.assertEqual(first, {p.name: p.stat().st_ino for p in heavy.SLOTS_DIR.iterdir()})
-            self.assertEqual(len(first), 45)
+            self.assertEqual(len(first), 41)
 
     def test_mac_scope_is_explicitly_unwrapped_and_cleanup_not_guaranteed(self):
         for module in (worker, review):

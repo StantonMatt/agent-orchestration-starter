@@ -45,8 +45,8 @@ UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 SLEEP_REASON = (
     'Blocked: a fixed sleep of 30 seconds or more wastes time. Run the thing you are '
     'waiting for as its own Bash call with run_in_background: true so its completion '
-    'wakes the session, or use an event wait (t3_background_wait, watch_pull_request '
-    'or a Monitor until-loop), instead of sleeping first.'
+    'wakes the session, or use an event wait (watch_pull_request or a Monitor '
+    'until-loop), instead of sleeping first.'
 )
 
 
@@ -355,7 +355,8 @@ def process_commands(event):
         return
     try:
         # "$(pgrep …)" runs its command like $(pgrep …), so drop the outer quotes.
-        plain, quoted = shell_syntax(re.sub(r'"(\$\([^()]*\))"', r'\1', drop_heredoc_bodies(command)))
+        plain, quoted = shell_syntax(re.sub(r'"(\$\((?:pkill|killall|pgrep)\b[^()]*\))"', r'\1',
+                                            drop_heredoc_bodies(command)))
     except Exception:
         return
     parts = ['', '', *re.split(r'(&&|\|\||\|&?|;|(?<![<>])&(?![>&])|[()\n])', plain), '', '']

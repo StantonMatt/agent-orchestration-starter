@@ -33,7 +33,7 @@ fi
 
 marker="chrome-show-window-$$"
 script=$(mktemp --suffix=.js)
-# KWin may run the script after run() returns, so unload it only on exit.
+# KWin may run the script after start() returns, so unload it only on exit.
 trap 'qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$marker" >/dev/null 2>&1; rm -f "$script"' EXIT
 cat > "$script" <<EOF
 const pids = [$(IFS=,; echo "${pids[*]}")];
@@ -45,8 +45,9 @@ for (const w of workspace.windowList()) {
 console.info('$marker ' + restored);
 EOF
 since=$(date '+%Y-%m-%d %H:%M:%S')
-id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$script" "$marker")
-qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run
+qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$script" "$marker" >/dev/null
+# Not Script<id>.run: KWin can give a new script the number of one that is still loaded.
+qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.start
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   count=$(journalctl --user --since "$since" 2>/dev/null | grep -o "$marker [0-9]*" | tail -1 | cut -d' ' -f2 || true)
   [[ -n $count ]] && { echo "chrome-show-window: restored $count window(s)"; exit 0; }

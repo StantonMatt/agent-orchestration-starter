@@ -162,9 +162,7 @@ remote points to; check `git remote get-url origin` first.
   pipelines, releases and the API.
 
 Check the installed command's `--help` for flags. Skills follow the repo's
-active host; GitLab command examples apply only to GitLab repos. SSH to
-github.com sometimes hangs from the desktop: put a timeout on git network
-commands and retry through `ssh://git@ssh.github.com:443/<owner>/<repo>.git`.
+active host; GitLab command examples apply only to GitLab repos.
 
 ## Review before publishing code
 
@@ -318,9 +316,15 @@ stricter rules.
   that may hang a reasonable timeout.
 - Before stopping a process left by an earlier crash, confirm that it is stale
   and belongs to the current task or worktree.
-- At task completion, stop temporary processes started by the task. Keep
-  intentionally persistent servers running when still needed, and report their
-  port and purpose.
+- Stop the task's temporary processes as soon as the step that needed them ends,
+  not only at task completion: emulators, headless browsers (and pages you're
+  done with), `systemd-run` units and throwaway databases. Keep intentionally
+  persistent servers running when still needed, and report their port and purpose.
+- A job that must outlive the session, such as a production deploy, goes in its
+  own service on Linux: `systemd-run --user --collect --wait --unit=<name>
+  --same-dir --setenv=PATH <command>`, run in the background so you hear when it
+  ends. Plain background commands, even under `nohup`, die with the session, and
+  Claude's stop after two hours at most. Output: `journalctl --user -u <name>`.
 
 ## Remote previews
 
@@ -368,6 +372,17 @@ API, such as LLM eval suites, with `heavy --network`: it keeps the CI and
 duplicate checks but takes no slot. A job qualifies only if it starts no
 browser, build, type check or local server, each process stays under about
 500 MB, and the project's own limiter caps its concurrency.
+
+On a Mac that threads share, never message other threads to book time:
+`~/.local/bin/mac-slot` queues everyone. Use `mac-slot share <command>` for builds and simulators
+(`mac-gui-run` does it by itself) and `mac-slot alone <command>` for tests that
+need it quiet, such as timing or screen tests. A turn ends after 15 minutes
+unless you add `--max-min N` (at most 30, `alone` 60); never hold one with a
+long `sleep`.
+
+When this computer and any dedicated host are busy and I have set up the Colab
+CLI, a self-contained Python batch can run on Google Colab (8 cores with 51 GB
+RAM, or a GPU). Read `~/.claude/agent-instructions/colab.md` first: it limits the data.
 
 ## Orchestrator replies
 

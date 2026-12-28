@@ -7,7 +7,7 @@ A main session running on `gemini-4-neon` follows this file and `~/.claude/agent
 Before the first reply, run `python3 ~/.claude/hooks/orchestration_mode.py --status`. Recheck before substantial new work, a batch of workers, a Chrome task, a review loop or an advisor consultation. Use the current line for new assignments. Never interrupt, migrate or duplicate work to apply a mode change.
 
 - **Codex + Claude**: Neon orchestrates and Astra does the work. Opus reviews code and takes `example-payments` money, auth and migrations, Neon runs speed passes, Haiku scouts and Terra drives Chrome.
-- **Claude only**: use the Claude only column. Chrome uses `agent-chrome`. Drop Astra from Advisors.
+- **Claude only**: use the Claude only column. Chrome follows “Browser tasks” in `delegate-work`. Drop Astra from Advisors.
 - **Codex only**: use the Codex only column. No Claude children.
 - If the check is inconclusive, report it once and keep the last confirmed mode.
 

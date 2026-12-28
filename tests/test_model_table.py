@@ -188,7 +188,7 @@ class ModelTableTest(unittest.TestCase):
 
     def test_roles_and_advisor_counts(self):
         required = {'Main session', IMPLEMENTATION, 'Tests and mechanical work', 'Chrome worker',
-                    'claude-chrome fallback', 'Scout', DESIGNER, '3D art director', ADVISORS,
+                    'Research and audits (read-only)', 'claude-chrome fallback', 'Scout', DESIGNER, '3D art director', ADVISORS,
                     'Authoritative reviewer', 'Review tiebreaker', 'Product review'}
         self.assertEqual(set(self.rows), required)
         for mode, count in zip(MODES, (3, 2)):

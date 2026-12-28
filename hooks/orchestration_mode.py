@@ -2,6 +2,8 @@
 """Report router-backed provider availability to a Claude Code SessionStart hook.
 
 Run with --status to recheck the mode mid-session. Use the dashboard, a local snapshot or an explicit setup.
+Run with --guard as a PreToolUse hook: while OpenAI is paused, it refuses T3 calls that pick Codex,
+except Terra.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ PAID_PLANS = {'pro', 'plus', 'team', 'business', 'enterprise', 'edu', 'go', 'pro
 UNKNOWN = 'Orchestration mode could not be determined: '
 MIXED = 'Codex + Claude'
 SNAPSHOT_MODES = (MIXED, 'Codex only', 'Claude only')
+# `openai-use off` creates this file, `openai-use on` removes it.
+PAUSE_FILE = Path.home() / '.local/state/openai-paused'
+PAUSED = 'OpenAI paused by the user, except Terra for Chrome'
 
 
 class DashboardError(Exception):
@@ -186,6 +191,8 @@ def claude_rejections(gateway, now):
 
 def _decision(data, now):
     """Keep the provider choice separate from the local diagnostic detail."""
+    if PAUSE_FILE.exists():
+        return 'Claude only', PAUSED
     if not isinstance(data, dict) or not isinstance(data.get('gateway'), dict):
         return None, 'invalid dashboard response'
     gateway = data['gateway']
@@ -334,7 +341,8 @@ def main(args=None, *, fetch=None, now=None):
             discard_stdin()
         if args not in ([], ['--status']):
             raise DashboardError('unsupported arguments')
-        line = snapshot_mode(Path.home() / '.local/state/router-orchestration/mode.json', now)
+        line = (classify(None, now) if PAUSE_FILE.exists() else
+                snapshot_mode(Path.home() / '.local/state/router-orchestration/mode.json', now))
         if line is None:
             line = configured_mode()
         if line is None:
@@ -358,5 +366,27 @@ def main(args=None, *, fetch=None, now=None):
     return 0
 
 
+def guard():
+    """Refuse a helper, thread or model switch on Codex, except Terra, while OpenAI is paused."""
+    try:
+        inputs = json.load(sys.stdin)['tool_input']
+        targets = [item.get('target') or item.get('modelSelection') or {}
+                   for item in (inputs, *inputs.get('threads', []))]
+        codex = any(str(target.get('providerInstanceId') or target.get('instanceId') or target.get('driverKind')
+                        or target.get('model')).startswith(('codex', 'gpt-'))
+                    and 'terra' not in str(target.get('model')) for target in targets)
+        if codex and PAUSE_FILE.exists():
+            print(json.dumps({'hookSpecificOutput': {
+                'hookEventName': 'PreToolUse',
+                'permissionDecision': 'deny',
+                'permissionDecisionReason': PAUSED + ' (`openai-use status`). Use the "Claude only" column of your '
+                'Models table instead, on `claudeAgent`: `claude-opus-5-6` xhigh for Astra\'s design work and '
+                '`claude-fable-5-2` for advice. Terra still drives Chrome: name its model in the call.',
+            }}))
+    except Exception:
+        pass
+    return 0
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(guard() if sys.argv[1:] == ['--guard'] else main())

@@ -18,6 +18,7 @@ import fake_systemd
 spec = importlib.util.spec_from_file_location('integrity_helper', Path(__file__).resolve().parents[1] / 'scripts/run_review_pass.py')
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+h.OPENAI_PAUSED = Path('/nonexistent')  # Not this machine's own switch.
 
 
 FAKE_CODEX = textwrap.dedent('''\

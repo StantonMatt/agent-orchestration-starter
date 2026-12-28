@@ -30,6 +30,7 @@ def load_helper():
 
 
 helper = load_helper()
+helper.OPENAI_PAUSED = Path("/nonexistent")  # Not this machine's own switch.
 
 RATE_LIMIT_CLASSIFICATION_CASES = (
     ('429 Too Many Requests: usage limit reached', False),

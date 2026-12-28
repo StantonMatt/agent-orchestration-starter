@@ -16,6 +16,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('model_helper', Path(__file__).resolve().parents[1] / 'scripts/run_review_pass.py')
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
+helper.OPENAI_PAUSED = Path('/nonexistent')  # Not this machine's own switch.
 
 
 def config_overrides(command):
@@ -116,6 +117,17 @@ class ReviewModelTest(unittest.TestCase):
         self.assertEqual((result['requested_service_tier'], result['fast_fallback']), ('default', False))
         self.assertNotIn('service_tier', result)
         self.assertEqual(env['CODEX_THREAD_ID'], 'selected-task')
+
+    def test_paused_openai_refuses_astra_before_the_review_starts(self):
+        stderr = io.StringIO()
+        with patch.object(helper, 'OPENAI_PAUSED', self.home), patch.object(helper, 'run_review') as review, \
+                patch.object(helper, 'collect_change_stats', return_value=dict(total=1)), \
+                patch.object(helper, 'build_scope_warnings', return_value=[]), \
+                patch.object(helper, 'repository_root', return_value=self.home), \
+                patch.object(sys, 'argv', ['helper', '--astra']), patch('sys.stderr', stderr):
+            self.assertEqual(helper.main(), 2)
+        review.assert_not_called()
+        self.assertIn('without --astra', stderr.getvalue())
 
     def test_cross_host_pass_uses_fixed_settings_and_drops_parent_task_id(self):
         config = 'model = "configured-model"\nreview_model = "configured-reviewer"\n'

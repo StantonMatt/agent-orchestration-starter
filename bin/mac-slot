@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""One line for everyone who uses a shared Mac, so threads don't book it over chat.
+
+mac-slot share [--max-min N] COMMAND...    builds, installs, simulators: up to 3 at once
+mac-slot alone [--max-min N] COMMAND...    timing, screen and Wi-Fi tests: nothing beside it
+mac-slot status                            who has the Mac and who waits
+
+A turn is stopped with exit 124 after N minutes: 15 unless you say so, at most 30 for
+`share` and 60 for `alone`. First come, first served, so split long work into short
+turns: others run between them. That goes for hands-on work in a simulator too; end a
+turn you hold open for it as soon as you stop using the Mac.
+
+Nothing starts while the user has the Mac in travel mode, and `alone` also waits until
+nobody has touched it for 3 minutes. For something they asked for right now,
+MAC_SLOT_NOW=1 skips those two waits, not the line.
+
+Commands inside a turn don't queue again (MAC_SLOT is set). When a turn needs a
+second SSH call, put MAC_SLOT=alone in front of that one. mac-gui-run takes a `share`
+turn by itself; put `mac-slot share --max-min N` in front of it for a longer one.
+Locks end with the process, so a crash never leaves the Mac taken.
+The time limit can't stop a job under sudo.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+QUEUE = Path.home() / '.cache/mac-slot'
+LOCATION = Path.home() / '.config/agents/compute-pool-location'  # Written by compute_pool.py.
+SHARED = 3
+UNTOUCHED_SECONDS = 180
+POLL_SECONDS = 2
+
+
+def location():
+    return LOCATION.read_text().strip() if LOCATION.exists() else 'auto'
+
+
+def idle_seconds():
+    text = subprocess.run(['/usr/sbin/ioreg', '-rd1', '-c', 'IOHIDSystem'], capture_output=True, text=True).stdout
+    return int(re.search(r'"HIDIdleTime" = (\d+)', text)[1]) / 1e9
+
+
+def memory_short():
+    return subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'],
+                          capture_output=True, text=True).stdout.strip() != '1'
+
+
+def queue_lock():
+    QUEUE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = open(QUEUE / 'lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def tickets():
+    """Everyone alive, in line order. Needs the queue lock; clears what ended processes left."""
+    found = []
+    for path in sorted(QUEUE.glob('*.ticket')):
+        with path.open() as ticket:
+            try:
+                fcntl.flock(ticket, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                path.unlink()
+            except BlockingIOError:
+                found.append((path, json.load(ticket)))
+    return found
+
+
+def describe(ticket):
+    minutes = (time.time() - ticket['since']) / 60
+    return f'{ticket["mode"]}, {minutes:.0f} min, PID {ticket["pid"]}, {ticket["cwd"]}: {ticket["command"]}'
+
+
+def user_first(mode):
+    if os.environ.get('MAC_SLOT_NOW') == '1':
+        return None
+    if location() == 'travel':
+        return 'the user has the Mac with them (travel mode)'
+    if mode == 'alone' and idle_seconds() < UNTOUCHED_SECONDS:
+        return 'somebody used the Mac in the last 3 minutes'
+
+
+def blocker(path, mine):
+    """Why this ticket can't start yet. One that waits for the user lets the others pass."""
+    others = [ticket for other, ticket in tickets() if other != path]
+    running = [ticket for ticket in others if ticket['state'] == 'running']
+    if any(ticket['mode'] == 'alone' for ticket in running):
+        return describe(running[0])
+    hold = user_first(mine['mode'])
+    mine['state'] = 'held' if hold else 'waiting'
+    if hold:
+        return hold
+    ahead = [ticket for ticket in others if ticket['state'] == 'waiting' and ticket['place'] < mine['place']]
+    if ahead:
+        return f'{len(ahead)} ahead in line, first {describe(ahead[0])}'
+    if running and (mine['mode'] == 'alone' or len(running) >= SHARED):
+        return '; '.join(map(describe, running))
+    if running and memory_short():
+        return 'the Mac is short of memory for another job beside ' + describe(running[0])
+
+
+def wait_for_turn(mode, command):
+    """Returns the open ticket, which holds the turn until this process ends."""
+    with queue_lock():
+        place = time.time_ns()
+        path = QUEUE / f'{place}.ticket'
+        mine = {'place': place, 'mode': mode, 'state': 'waiting', 'since': time.time(), 'pid': os.getpid(),
+                'cwd': os.getcwd(), 'command': Path(command[0]).name}  # No arguments: they can hold secrets.
+        path.write_text(json.dumps(mine))
+        ticket = path.open()
+        fcntl.flock(ticket, fcntl.LOCK_EX)
+    told = None
+    while True:
+        with queue_lock():
+            reason = blocker(path, mine)
+            if not reason:
+                mine.update(state='running', since=time.time())
+            path.write_text(json.dumps(mine))
+        if not reason:
+            break
+        if told is None or time.monotonic() - told >= 60:
+            told = time.monotonic()
+            print(f'[mac-slot] waiting: {reason}. This one starts by itself.', file=sys.stderr, flush=True)
+        time.sleep(POLL_SECONDS)
+    if told is not None:
+        # Fails when the SSH connection is gone, so a job nobody waits for any more never starts.
+        print('[mac-slot] started', file=sys.stderr, flush=True)
+    return ticket
+
+
+def stop(job):
+    """Waits for the whole group: mac-gui-run needs a moment to end its launchd job."""
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            os.killpg(job.pid, sig)
+            for _ in range(100):
+                job.poll()
+                os.killpg(job.pid, 0)
+                time.sleep(0.1)
+    except (ProcessLookupError, PermissionError):  # Nobody left; macOS says "permission" for one that just ended.
+        pass
+
+
+def run(mode, minutes, command):
+    def interrupted(number, _):
+        raise SystemExit(128 + number)
+
+    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(number) != signal.SIG_IGN:  # Ignored under nohup.
+            signal.signal(number, interrupted)
+    ticket = wait_for_turn(mode, command)
+    job = subprocess.Popen(command, env={**os.environ, 'MAC_SLOT': mode}, start_new_session=True)
+    try:
+        code = job.wait(timeout=minutes * 60)
+    except subprocess.TimeoutExpired:
+        print(f'[mac-slot] stopped: its {minutes} minutes are up (see --max-min)', file=sys.stderr, flush=True)
+        stop(job)
+        code = 124
+    except SystemExit:
+        stop(job)
+        raise
+    ticket.close()
+    return code if code >= 0 else 128 - code
+
+
+def status():
+    with queue_lock():
+        lines = [f'{ticket["state"]}: {describe(ticket)}' for _, ticket in tickets()]
+    print('\n'.join(lines) or 'free')
+    if location() == 'travel':
+        print('travel mode: nothing new starts')
+
+
+def main():
+    mode, *command = sys.argv[1:] or ['']
+    minutes = 15
+    if command[:1] == ['--max-min']:
+        minutes = int(command[1]) if command[1:] and command[1].isdigit() else 0
+        command = command[2:]
+    asks = mode == 'status' and not command
+    if not asks and (not command or not 1 <= minutes <= {'share': 30, 'alone': 60}.get(mode, 0)):
+        sys.exit(__doc__)
+    if sys.platform != 'darwin':
+        sys.exit("mac-slot: runs on the Mac: ssh <your-mac> '~/.local/bin/mac-slot ...'")
+    if asks:
+        return status()
+    inside = os.environ.get('MAC_SLOT')
+    if inside == 'share' and mode == 'alone':
+        sys.exit('mac-slot: this already runs in a share turn; start it with `mac-slot alone` instead')
+    if inside:
+        os.execvp(command[0], command)
+    sys.exit(run(mode, minutes, command))
+
+
+if __name__ == '__main__':
+    main()

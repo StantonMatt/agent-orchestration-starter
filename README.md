@@ -4,7 +4,7 @@ A sanitized copy of a working agent setup for Claude Code, Codex and T3 Code on 
 
 ## Roles
 
-- **[Opus-led sessions](instructions/CLAUDE.md#how-to-work)** use the default table. Opus does the work itself and uses a helper only when it earns its cost. Astra reviews sensitive changes and drafts a second design direction, and Neon builds separate server parts, checks sound and video, and reads large document sets in T3.
+- **[Opus-led sessions](instructions/CLAUDE.md#how-to-work)** use the default table. Opus does the work itself and uses a helper only when it earns its cost. Astra reviews sensitive changes and drafts a second design direction, and Neon builds separate server parts, checks sound and video, and does read-only research and audits in T3.
 - **[Astra-led sessions](instructions/modes/astra-led.md#models)** keep implementation, backend, tests, design and complex research with Astra. Neon handles measured optimization and code reduction. Claude supplies independent review, art direction and scouting when available.
 - **[Neon-led sessions](instructions/modes/neon-led.md#models)** have Neon plan, brief, verify and integrate while Astra builds, tests, designs and reviews the product. Opus reviews code, Neon runs speed passes, Haiku scouts and Terra drives Chrome.
 
@@ -29,7 +29,7 @@ Start a fresh session. To check the setup, ask the agent to report the main mode
 - `--t3` includes `--codex --with-hooks --with-heavy`. It also installs the utilities and links shared rules into T3's Codex home. For Neon it writes the same rules to `~/.gemini/GEMINI.md` and `~/.gemini/AGENTS.md` in two parts (Antigravity cuts each rule file at 24,000 bytes; Neon's Stop hook rewrites them after rule edits, so don't edit them by hand), and links both parts, the Neon hooks and the shared skills into existing T3 Antigravity homes. Rerun after adding a provider. Only use `--with-codex-rules` to opt into sharing local command rules with T3.
 - For standalone Claude, run `./install.sh --with-hooks --with-heavy`. Add `--codex` for Codex. Claude imports the same shared rules via `~/.claude/AGENTS.md`. Installed paths resolve back to the checkout even if it has a different name.
 - The installer backs up conflicting regular files and directories, replaces destination links without changing their targets, and merges hook registrations into existing JSON with backups. Review the dry run and preserve your own settings. Codex silently skips a new or changed hook until it is trusted, so with `--codex --with-hooks` the installer trusts the starter's own merged hooks (`hooks/codex_hook_trust.py`, through Codex's app-server, as `/hooks` does) in each Codex home that has a config; rerun it after changing `hooks/codex-hooks.json`. Your other hooks stay untrusted until you trust them.
-- The optional `--with-op` installs a service-account shim and `vault-meta`. The optional `--with-kwin` configures KDE window placement. Supply monitor names via the script's `Monitors` setting. The installer does not schedule Chrome relaunch or scratch cleanup.
+- The optional `--with-op` installs a service-account shim and `vault-meta`. The optional `--with-kwin` configures KDE window placement. Supply monitor names via the script's `Monitors` setting. The optional `--with-emulator-gate` (Linux) puts `bin/emulator-gate` in place of the Android SDK's `emulator` program. The installer does not schedule Chrome relaunch or scratch cleanup.
 
 ## Local configuration
 
@@ -55,7 +55,7 @@ T3 Code can run helpers on another computer you own, while you keep working from
 ## Files
 
 - [delegate-work](skills/delegate-work/SKILL.md) covers delegation, design approval, verification and the CLI launchers. The [Models table](instructions/CLAUDE.md#models) selects the model for each role.
-- `skills/agent-chrome/` runs Sonnet in a dedicated Chrome with gateway and vault support when Terra cannot connect or in Claude only mode.
+- `skills/agent-chrome/` runs Sonnet in a dedicated Chrome with gateway and vault support when Terra isn't available or cannot connect.
 - `skills/claude-chrome/` uses the Claude extension when a new tab needs an existing Chrome login. It requires a separate direct Claude login.
 - `skills/review-fix-loop/` runs fresh independent code reviews: Opus by default, Astra for a Claude main session's sensitive changes, and either when the other is out.
 - `skills/hill-climb/`: measured improvement loops for performance, UI and eval targets.
@@ -72,6 +72,7 @@ T3 Code can run helpers on another computer you own, while you keep working from
 - `instructions/CLAUDE.md`: global Claude Code instructions. A Claude main session does the work itself and uses helpers when they earn their cost.
 - `instructions/modes/`: how Astra-led and Neon-led threads delegate, with the rules they share in `orchestration.md`.
 - `instructions/AGENTS.md`: shared global agent instructions.
+- `instructions/colab.md`: how agents run Python batches on Google Colab.
 - `hooks/agent_slot.py`: machine-wide agent admission and slot limits.
 - `hooks/orchestration_mode.py` reports which providers are available: Codex (for Terra Chrome) and Claude. Run `python3 ~/.claude/hooks/orchestration_mode.py --status` to recheck. The line guides new assignments without changing account settings or moving running work.
 - `hooks/secret_file_guard.py`: Claude Code and Codex PreToolUse guard against reading Codex gateway credential files; register for `Bash|Read|NotebookRead|Grep` with `python3 ~/.claude/hooks/secret_file_guard.py` and a 5-second timeout. The T3 installer merges this registration into both Codex homes.
@@ -81,6 +82,9 @@ T3 Code can run helpers on another computer you own, while you keep working from
 - `hooks/antigravity_idle_stop.py`: Antigravity (Neon) Stop hook that keeps a turn going while a command the agent started still runs, so a T3 child doesn't end at "waiting for …" with no report; up to 5 times per turn.
 - `hooks/tests/`: slot, priority, orchestration mode, credential guard, and website hand-off regression tests.
 - `bin/heavy`: limits concurrent heavy jobs based on slots, RAM, and memory pressure.
+- `bin/emulator-gate`: lets at most two headless Android emulators run at once, each starting only with 8 GiB of RAM free; more wait in line. `./install.sh --with-emulator-gate` links it over `~/Android/Sdk/emulator/emulator` on Linux and keeps the original as `emulator.real`. An SDK update undoes that until you run it again.
+- `bin/mac-slot share|alone|status`: one queue for a Mac that several threads share, so they don't book it over chat. Up to three `share` jobs (builds, simulators) run at once; an `alone` job (timing, screen tests) runs by itself. Every turn has a time limit. `bin/mac-gui-run` queues for a `share` turn by itself.
+- `bin/openai-use off|on|status`: pauses OpenAI for all agent work on this machine and every enabled host in the compute pool, or brings it back. While it's off, agents work as Claude only, and Astra reviews, Codex workers and T3 calls from Claude threads that pick Codex refuse and name the Claude route. Terra still drives Chrome.
 - `bin/scratch-tidy`: daily backstop that deletes `~/.cache/agent-scratch` entries untouched for 14 days (by mtime and ctime), keeping anything with a `.keep` in, above or below it, named in a systemd unit or LaunchAgent, or in use by a live process; `--dry-run` lists what would go. Not scheduled: its first run deleted files a running service needed, so `install.sh` no longer installs its timer; run it only by hand with `--dry-run` until a redesign is approved.
 - `bin/op`: 1Password CLI shim that always runs `op` as the Agents service account (token from `~/.config/op/agents-service-account.token`, desktop app integration off), so agents never trigger the desktop app's Authorize prompt. It also applies to the user's own terminal `op`; run the real binary by path (`/usr/bin/op` on the desktop, `/opt/homebrew/bin/op` on the Mac) for personal-vault access. On the Mac, `~/.local/bin` must come first on `PATH` (see macOS below).
 
@@ -256,7 +260,7 @@ Node.js and the Chrome plugin's `node_repl` tool; Claude-only sessions use the d
 
 ## Tests
 
-Use Python 3.11 or later with pytest and Node.js 22 or later. Keep the Python directories separate because they contain modules with the same name. The browser tests use mocks or temporary profiles. Some require the pinned agent Chrome dependencies and an installed Chrome.
+Use Python 3.11 or later with pytest and Node.js 22 or later. Run the Python directories in separate processes: they contain modules with the same name, and `delegate-work` and `review-fix-loop` share test files, so one process would test only one launcher. The browser tests use mocks or temporary profiles. Some require the pinned agent Chrome dependencies and an installed Chrome.
 
 ```sh
 python3 tests/test_model_table.py

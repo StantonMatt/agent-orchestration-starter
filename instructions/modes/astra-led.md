@@ -7,7 +7,7 @@ A main session running on `gpt-6.3-astra` follows this file and `~/.claude/agent
 Before the first reply, run `python3 ~/.claude/hooks/orchestration_mode.py --status`. Recheck before substantial new work, a batch of workers, a review loop or an advisor consultation. Use the current line for new assignments. No project has a reserved share. Never interrupt, migrate or duplicate work to apply a mode change.
 
 - **Codex + Claude**: Astra builds. Claude models review, art-direct, scout and advise as Models says.
-- **Claude only**: Opus does implementation, design and reviews. Chrome uses `agent-chrome`. An Astra main session that loses Codex reports the affected work and exact error instead of switching its own provider.
+- **Claude only**: Opus does implementation, design and reviews. Chrome follows “Browser tasks” in `delegate-work`. An Astra main session that loses Codex reports the affected work and exact error instead of switching its own provider.
 - **Codex only**: use the Codex only column. No Claude children.
 - Neon is independent of these two providers and available through T3. If the check is inconclusive, report it once. Keep the last confirmed mode, or use the current provider for implementation and check availability of the other roles before assigning them. On the Mac, use the direct instances for desktop connection failures per the T3 reference.
 

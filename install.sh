@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--codex] [--t3 [--with-codex-rules]] [--with-hooks] [--with-heavy] [--with-op] [--with-kwin] [--dry-run]\n' "$0"
+  printf 'Usage: %s [--codex] [--t3 [--with-codex-rules]] [--with-hooks] [--with-heavy] [--with-op] [--with-kwin] [--with-emulator-gate] [--dry-run]\n' "$0"
 }
 
 with_codex=false
@@ -12,6 +12,7 @@ with_t3=false
 with_codex_rules=false
 with_op=false
 with_kwin=false
+with_emulator_gate=false
 dry_run=false
 for argument in "$@"; do
   case "$argument" in
@@ -22,6 +23,7 @@ for argument in "$@"; do
     --with-codex-rules) with_codex_rules=true ;;
     --with-op) with_op=true ;;
     --with-kwin) with_kwin=true ;;
+    --with-emulator-gate) with_emulator_gate=true ;;
     --dry-run) dry_run=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; printf 'Unknown option: %s\n' "$argument" >&2; exit 2 ;;
@@ -125,10 +127,22 @@ if $with_t3; then
     done
   done
   sources_check+=("$repo_dir/hooks/gemini_rules.py")
-  for tool in mac-gui-run scratch-tidy chrome-relaunch-when-quiet chrome-show-window; do
+  for tool in mac-gui-run mac-slot openai-use scratch-tidy chrome-relaunch-when-quiet chrome-show-window; do
     add_mapping "bin/$tool" ".local/bin/$tool"
   done
   sources_check+=("$repo_dir/hooks/antigravity-hooks.json")
+fi
+emulator="$home_dir/Android/Sdk/emulator/emulator"
+if $with_emulator_gate; then
+  if [[ "$(uname -s)" != Linux || ( ! -f "$emulator" && ! -f "$emulator.real" ) ]]; then
+    printf '%s\n' "--with-emulator-gate needs Linux and $emulator" >&2
+    exit 1
+  fi
+  if [[ -L "$emulator" && "$(readlink "$emulator")" != */bin/emulator-gate ]]; then
+    printf 'Refusing to replace a link that is not the gate: %s\n' "$emulator" >&2
+    exit 1
+  fi
+  sources_check+=("$repo_dir/bin/emulator-gate")
 fi
 if $with_codex_rules; then
   rules="$home_dir/.t3/codex-home/rules"
@@ -272,6 +286,18 @@ if $with_hooks; then
         python3 "$repo_dir/hooks/codex_hook_trust.py" "$codex_home"
       fi
     done
+  fi
+fi
+# The gate starts the original as emulator.real. An SDK update puts the original
+# program back; installing again gates the new one.
+if $with_emulator_gate; then
+  if $dry_run && [[ -f "$emulator" && ! -L "$emulator" ]]; then
+    printf 'would move %s to %s.real and link the gate\n' "$emulator" "$emulator"
+  else
+    if [[ -f "$emulator" && ! -L "$emulator" ]]; then
+      move_item "$emulator" "$emulator.real"
+    fi
+    link_item "$emulator" "$repo_dir/bin/emulator-gate"
   fi
 fi
 if $with_kwin; then

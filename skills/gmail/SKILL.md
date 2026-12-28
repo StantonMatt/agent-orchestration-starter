@@ -158,7 +158,7 @@ plus a step in the user's Chrome:
    send"; never click plain Send; confirm "Send scheduled for …" with the
    right time; close only the tab it opened; take a fresh page snapshot
    after each step. If Chrome isn't running, start it as
-   `delegate-work/references/chrome.md` says. In Claude only mode, `agent-chrome` does these manual steps, signing in to the account from the vault; if Google refuses that browser, use `claude-chrome`.
+   `delegate-work/references/chrome.md` says. When Terra isn't available, `agent-chrome` does these manual steps, signing in to the account from the vault; if Google refuses that browser, use `claude-chrome`.
 
 The module needs Gmail's English interface. It doesn't settle the repeated
 hour when local clocks go back; the step 3 check catches that and layout

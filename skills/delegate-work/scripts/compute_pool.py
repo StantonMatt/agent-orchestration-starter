@@ -189,7 +189,8 @@ def measure_host():
                 result['personal_reading_errors'].append('{}: {}'.format(key, exc))
     else:
         raise ValueError('unsupported OS: ' + system)
-    result['load_per_core'] = os.getloadavg()[0] / result['cores']
+    # The 5-minute average too: a full host dips for a minute between bursts.
+    result['load_per_core'] = max(os.getloadavg()[:2]) / result['cores']
     result['free_disk_gib'] = shutil.disk_usage(Path.home()).free / GIB
     try:
         result['network'] = measure_network(system)

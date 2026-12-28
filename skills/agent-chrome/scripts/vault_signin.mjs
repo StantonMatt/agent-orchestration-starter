@@ -202,7 +202,7 @@ async function segmentBoxes(first, count) {
 // in that server's connection); it throws when the ref doesn't resolve.
 export function createSignIn({ endpoint, deps = defaultDeps(), register = () => {}, keep = async () => 0,
   loadModules, connectBrowser, checkWaitMs = CHECK_WAIT_MS, pace = createPacer(), resolveRef } = {}) {
-  let browser, modules;
+  let browser, modules, running = 0;
   const adapters = new WeakMap();
   const marks = new WeakMap();
   const smsMarks = new WeakMap();
@@ -221,6 +221,11 @@ export function createSignIn({ endpoint, deps = defaultDeps(), register = () => 
     if (connectBrowser) return (browser = await connectBrowser(endpoint));
     const { chromium } = createRequire(`${deps}/package.json`)('playwright-core');
     browser = await chromium.connectOverCDP(endpoint, { timeout: 15000, noDefaults: true });
+    // Without a listener, this second connection dismisses every dialog the page opens, before the worker can answer it.
+    // While one of these tools runs, though, the worker can't answer: then it is closed as Playwright would.
+    for (const context of browser.contexts()) context.on('dialog', dialog => {
+      if (running) (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => {});
+    });
     return browser;
   };
   const pages = async () => (await connect()).contexts().flatMap(context => context.pages());
@@ -698,5 +703,10 @@ export function createSignIn({ endpoint, deps = defaultDeps(), register = () => 
     // Disconnect only; never close the shared browser or the run's tabs here.
     try { await browser?.close(); } catch { /* already gone */ }
   }
-  return { vaultSignIn, vaultOneTimeCode, emailCodeMark, emailCode, smsCodeMark, smsCode, humanCheck, keepTab, vaultCardFill, vaultSaveSecret, close };
+  const tools = { vaultSignIn, vaultOneTimeCode, emailCodeMark, emailCode, smsCodeMark, smsCode, humanCheck, keepTab, vaultCardFill, vaultSaveSecret };
+  const counted = tool => async args => {
+    running++;
+    try { return await tool(args); } finally { running--; }
+  };
+  return { ...Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, counted(tool)])), close };
 }
