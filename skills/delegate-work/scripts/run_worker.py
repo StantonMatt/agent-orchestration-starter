@@ -610,6 +610,7 @@ class StallDetector:
                 "stalled_after_seconds": self.stalled_after_seconds, "last_event": self.last_event}
 
 
+OPENAI_PAUSED = Path.home() / ".local/state/openai-paused"  # set by bin/openai-use
 WORKER_MODEL = "gpt-6.3-astra"
 WORKER_REASONING_EFFORT = "high"
 CHROME_MODEL = "gpt-6.1-terra"
@@ -1220,6 +1221,11 @@ def main() -> int:
 
 
 def launch(args, previous, previous_path, locks) -> int:
+    terra = previous["model"] == CHROME_MODEL if previous else args.chrome
+    if OPENAI_PAUSED.exists() and not terra:
+        return failed_result("OpenAI is paused by the user, except Terra for Chrome (`openai-use status`). Use the "
+                             "\"Claude only\" column of your Models table: the native `advisor` agent for advice, "
+                             "and do the rest yourself or with a Claude worker.")
     cwd = Path(args.cd).expanduser().resolve()
     if not cwd.is_dir():
         print(f"Working directory does not exist: {cwd}", file=sys.stderr)

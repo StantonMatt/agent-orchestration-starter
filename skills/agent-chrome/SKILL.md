@@ -1,13 +1,13 @@
 ---
 name: agent-chrome
-description: Run Sonnet in the agents' dedicated Chrome with persistent sign-ins, vault tools and gateway support. Use first in Claude only mode or after Terra cannot connect in Codex + Claude mode. See delegate-work for session requirements.
+description: Run Sonnet in the agents' dedicated Chrome with persistent sign-ins, vault tools and gateway support. Use first when Terra isn't available, or after it cannot connect. See delegate-work for session requirements.
 ---
 
 # Agent Chrome
 
 ## When to use
 
-Follow “Browser tasks” in `delegate-work`. Start here in Claude only mode, or when Terra cannot connect in Codex + Claude mode. This Chrome has its own profile and saved logins. It can sign in through the vault. If an existing login in the user's Chrome is essential and usable in a new tab, see `claude-chrome`. Only Terra can claim a specific user tab. Never launch a Claude worker in Codex only mode.
+Follow “Browser tasks” in `delegate-work`. Start here when Terra isn't available or cannot connect. This Chrome has its own profile and saved logins. It can sign in through the vault. If an existing login in the user's Chrome is essential and usable in a new tab, see `claude-chrome`. Only Terra can claim a specific user tab. Never launch a Claude worker in Codex only mode.
 
 If a provider refuses a fresh sign-in, use a permitted existing login or the documented fallback.
 

@@ -401,6 +401,7 @@ class BackgroundJobGuard(unittest.TestCase):
             (f'kill "$(pgrep -f {driver})"', True),
             (f'kill "$(pgrep -f "{driver[1:-1]}")"', True),
             (f'echo "$(pgrep -f {driver})"', False),
+            (f'pkill -f "$(echo {driver})"', False),
             (f'pgrep -f {driver} | xargs -r kill', True),
             (f'pkill -f {service}', True),
             (f'pkill -f {own}', False),

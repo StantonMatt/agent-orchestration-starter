@@ -19,6 +19,7 @@ HOOK = Path(__file__).resolve().parents[1] / 'orchestration_mode.py'
 spec = importlib.util.spec_from_file_location('orchestration_mode', HOOK)
 mode = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mode)
+mode.PAUSE_FILE = Path('/nonexistent')  # Not this machine's own switch.
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
 CODEX = 'Orchestration mode: Codex + Claude (usable Codex accounts: a@example.test)'
@@ -713,6 +714,33 @@ raise SystemExit(mode.main([], fetch=lambda: {'gateway': {'online': True, 'accou
             process.stdin.close()
             process.stdout.close()
             process.stderr.close()
+
+
+class PausedOpenAITest(unittest.TestCase):
+    def test_paused_means_claude_only_without_the_dashboard(self):
+        with patch.object(mode, 'PAUSE_FILE', HOOK), patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(mode.routing_mode(dashboard(), NOW), 'Claude only')
+            mode.main(['--status'], fetch=Mock(side_effect=AssertionError('no request needed')))
+        self.assertEqual(out.getvalue(), 'Orchestration mode: Claude only '
+                                         '(OpenAI paused by the user, except Terra for Chrome)\n')
+
+    def test_guard_refuses_codex_targets_only_while_paused(self):
+        def refused(inputs, pause=HOOK):
+            with patch.object(mode, 'PAUSE_FILE', pause), patch('sys.stdout', io.StringIO()) as out, \
+                    patch('sys.stdin', io.StringIO(json.dumps({'tool_input': inputs}))):
+                mode.guard()
+            return '"deny"' in out.getvalue()
+        astra = {'target': {'providerInstanceId': 'codex', 'model': 'gpt-6.3-astra'}}
+        for inputs in (astra, {'target': {'model': 'gpt-6.3-astra'}}, {'target': {'providerInstanceId': 'codex'}},
+                       {'threads': [{'title': 'x'}, astra]},
+                       {'modelSelection': {'instanceId': 'codex_direct', 'model': 'gpt-6.3-astra'}}):
+            self.assertTrue(refused(inputs), inputs)
+            self.assertFalse(refused(inputs, Path('/nonexistent')), inputs)
+        for inputs in ({'task': 'x'}, {'threadId': 'x'},
+                       {'target': {'providerInstanceId': 'codex', 'model': 'gpt-6.1-terra'}},
+                       {'target': {'providerInstanceId': 'claudeAgent', 'model': 'claude-opus-5-6'}},
+                       {'modelSelection': {'instanceId': 'antigravity', 'model': 'gemini-4-neon'}}):
+            self.assertFalse(refused(inputs), inputs)
 
 
 if __name__ == '__main__':

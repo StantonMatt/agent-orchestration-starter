@@ -218,7 +218,7 @@ class ComputePoolTest(unittest.TestCase):
         with patch.object(pool.platform, 'system', return_value='Darwin'), \
                 patch.object(pool, 'command', side_effect=command), \
                 patch.object(pool, 'measure_network', return_value={}), \
-                patch.object(pool.os, 'getloadavg', return_value=(5, 4, 3)), \
+                patch.object(pool.os, 'getloadavg', return_value=(4, 5, 6)), \
                 patch.object(pool.shutil, 'disk_usage', return_value=type('Disk', (), {'free': 20 * pool.GIB})):
             result = pool.measure_host()
         self.assertEqual(result['cores'], 10)

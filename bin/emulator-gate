@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Run at most two headless Android emulators at once on this machine.
+
+install.sh --with-emulator-gate links this over the SDK's `emulator` and keeps the original beside it
+as `emulator.real`, so scripts, systemd units and every agent go through it. A
+third headless start waits, like `heavy`. Starts with a window and calls such as
+-list-avds pass straight through.
+"""
+import fcntl
+import os
+from pathlib import Path
+import sys
+import time
+
+PLACES = 2
+MIN_FREE_GIB = 8
+POLL_SECONDS = 2
+
+
+def running(sdk):
+    """Name and PID of each admitted headless emulator: the original, or the QEMU it turns into."""
+    found = []
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            args = (proc / 'cmdline').read_text(errors='replace').split('\0')
+            if '-no-window' in args and os.readlink(proc / 'exe').startswith(f'{sdk}/'):
+                name = args[args.index('-avd') + 1] if '-avd' in args else 'emulator'
+                found.append(f'{name}, PID {proc.name}')
+        except OSError:
+            continue
+    return found
+
+
+def free_gib():
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) / 1024**2
+
+
+def blocker(sdk):
+    if len(found := running(sdk)) >= PLACES:
+        return f'{len(found)} headless emulators already run here ({"; ".join(found)})'
+    if (free := free_gib()) < MIN_FREE_GIB:
+        return f'{free:.1f} GiB RAM is free and it needs {MIN_FREE_GIB}'
+
+
+def wait_for_place(real):
+    lock = os.open(real, os.O_RDONLY)  # Closes when the original takes over, which running() then counts.
+    told = None
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            reason = blocker(os.path.dirname(real))
+        except BlockingIOError:
+            reason = 'another emulator is ahead in line'
+        if not reason:
+            return
+        if told is None or time.monotonic() - told >= 60:
+            told = time.monotonic()
+            print(f'[emulator] waiting: {reason}. This one starts by itself when there is room.',
+                  file=sys.stderr, flush=True)
+        time.sleep(POLL_SECONDS)
+
+
+def main():
+    real = os.path.join(os.path.realpath(os.path.dirname(sys.argv[0])), 'emulator.real')
+    if '-no-window' in sys.argv:
+        wait_for_place(real)
+    os.execv(real, [real, *sys.argv[1:]])
+
+
+if __name__ == '__main__':
+    main()

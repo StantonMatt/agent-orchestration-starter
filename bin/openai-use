@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""openai-use off|on|status: pause OpenAI for all agent work, or bring it back.
+
+`off` creates one marker file on this machine and every enabled host in
+config/compute-pool.json; `on` removes it. While it's there, orchestration_mode.py
+reports Claude only, and the review, worker and T3 routes to Codex refuse, except
+Terra's Chrome work.
+Apps and evals that call OpenAI themselves are not affected.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/delegate-work/scripts'))
+import compute_pool as pool  # noqa: E402
+
+MARKER = '.local/state/openai-paused'  # PAUSE_FILE in hooks/orchestration_mode.py
+ACTIONS = {'off': f'mkdir -p .local/state && touch {MARKER}', 'on': f'rm -f {MARKER}', 'status': 'true'}
+
+
+def apply(ssh, action):
+    command = f'cd && {ACTIONS[action]} && if [ -e {MARKER} ]; then echo off; else echo on; fi'
+    remote = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ssh] if ssh else ['sh', '-c']
+    try:
+        return subprocess.run([*remote, command], capture_output=True, text=True, timeout=20).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return ''
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) == 2 else ''
+    if action not in ACTIONS:
+        sys.exit('usage: openai-use off|on|status')
+    hosts = {None: 'this machine'}
+    for host in pool.load_config(pool.CONFIG_PATH)['hosts']:
+        if host['enabled'] and not pool.matches_local(host, socket.gethostname()):
+            hosts[host['ssh']] = host['env_label']
+    with ThreadPoolExecutor() as executor:
+        states = list(executor.map(lambda ssh: apply(ssh, action), hosts))
+    for label, state in zip(hosts.values(), states):
+        print(f'{label}: OpenAI ' + (state or f'unknown, not reached; run `openai-use {action}` again later'))
+    return any(state not in (('on', 'off') if action == 'status' else (action,)) for state in states)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

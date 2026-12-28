@@ -15,6 +15,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('round_helper', Path(__file__).resolve().parents[1] / 'scripts/run_review_pass.py')
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+h.OPENAI_PAUSED = Path('/nonexistent')  # Not this machine's own switch.
 
 
 class VerdictTest(unittest.TestCase):

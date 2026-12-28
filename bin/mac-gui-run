@@ -37,6 +37,11 @@ if [[ $(stat -f %Su /dev/console) != "$(id -un)" ]]; then
   exit 3
 fi
 
+# Not beside someone's quiet test: queue for a share turn, unless already in one.
+if [[ -z ${MAC_SLOT:-} ]]; then
+  exec "$(dirname "$(readlink -f "$0")")/mac-slot" share "$0" "$@"
+fi
+
 uid=$(id -u)
 label="local.agents.mac-gui-run.$$"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/mac-gui-run.XXXXXX")

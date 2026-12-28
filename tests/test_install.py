@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,7 +34,7 @@ class InstallTest(unittest.TestCase):
         for skill in SKILLS:
             self.write_repo(f'skills/{skill}/SKILL.md', f'{skill}\n')
         for tool in ('heavy', 'mac-gui-run', 'scratch-tidy', 'chrome-relaunch-when-quiet',
-                     'chrome-show-window', 'op', 'vault-meta'):
+                     'chrome-show-window', 'mac-slot', 'openai-use', 'emulator-gate', 'op', 'vault-meta'):
             self.write_repo(f'bin/{tool}', '#!/bin/sh\nexit 99\n')
         self.home = self.base / 'home with spaces'
         self.home.mkdir()
@@ -258,6 +259,8 @@ class InstallTest(unittest.TestCase):
         self.assertEqual((self.home / '.gemini/GEMINI.md').stat().st_mtime_ns, current)
         self.assert_link('.local/bin/heavy', 'bin/heavy')
         self.assert_link('.local/bin/chrome-relaunch-when-quiet', 'bin/chrome-relaunch-when-quiet')
+        for tool in ('mac-slot', 'openai-use'):
+            self.assert_link(f'.local/bin/{tool}', f'bin/{tool}')
         self.assert_link('.agents/skills/delegate-work', 'skills/delegate-work')
         for hook in ('background_job_guard.py', 'orchestration_mode.py', 'signin_handoff_check.py',
                      'chrome_tab_cleanup_check.py', 'secret_file_guard.py', 'agent_slot.py', 'antigravity_idle_stop.py',
@@ -271,7 +274,8 @@ class InstallTest(unittest.TestCase):
         # The tab cleanup nudge reads Codex rollouts, so only Codex runs it.
         self.assertNotIn('chrome_tab_cleanup_check.py', json.dumps(data))
         self.assertTrue(data['hooks']['SubagentStart'][0]['hooks'][0]['command'].endswith("agent_slot.py' start"))
-        for guard in ('secret_file_guard.py', 'scratch_delete_guard.py', 'placement_guard.py'):
+        for guard in ('secret_file_guard.py', 'scratch_delete_guard.py', 'placement_guard.py',
+                      "orchestration_mode.py' --guard"):
             self.assertIn(guard, json.dumps(data['hooks']['PreToolUse']))
         for relative in ('.codex/hooks.json', '.t3/codex-home/hooks.json'):
             hooks = json.loads((self.home / relative).read_text())['hooks']
@@ -342,6 +346,32 @@ class InstallTest(unittest.TestCase):
         shared.mkdir()
         self.install('--t3', '--with-codex-rules')
         self.assertFalse(shared.is_symlink())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'only Linux gates the emulator')
+    def test_gates_the_android_emulator_again_after_an_sdk_update(self):
+        self.install('--with-emulator-gate', ok=False)
+        self.assertEqual(list(self.home.iterdir()), [])
+        emulator = self.home / 'Android/Sdk/emulator/emulator'
+        emulator.parent.mkdir(parents=True)
+        for version in ('one', 'two'):
+            emulator.unlink(missing_ok=True)
+            emulator.write_text(version)
+            self.install('--t3')
+            self.install('--with-emulator-gate', '--dry-run')
+            self.assertEqual(emulator.read_text(), version)
+            self.install('--with-emulator-gate')
+            self.assert_link('Android/Sdk/emulator/emulator', 'bin/emulator-gate')
+            self.assertEqual(emulator.with_name('emulator.real').read_text(), version)
+        self.assertIn(f'ok {emulator}', self.install('--with-emulator-gate').stdout)
+        # A moved checkout relinks; someone else's launcher link stays.
+        emulator.unlink()
+        emulator.symlink_to('/old checkout/bin/emulator-gate')
+        self.install('--with-emulator-gate')
+        self.assert_link('Android/Sdk/emulator/emulator', 'bin/emulator-gate')
+        emulator.unlink()
+        emulator.symlink_to(emulator.with_name('emulator.real'))
+        self.assertIn('not the gate', self.install('--with-emulator-gate', ok=False).stderr)
+        self.assertEqual(os.readlink(emulator), str(emulator.with_name('emulator.real')))
 
     def test_hooks_are_opt_in(self):
         self.install('--with-hooks')

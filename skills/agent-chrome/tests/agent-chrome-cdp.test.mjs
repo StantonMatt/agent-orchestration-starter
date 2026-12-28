@@ -1882,8 +1882,9 @@ test('code fields and shown keys given by snapshot ref are resolved through Play
       for (const name of ['writeText', 'write']) { const original = Clipboard.prototype[name]; Clipboard.prototype[name] = function (...args) { real++; return original.apply(this, args); }; }
       addEventListener('copy', event => { if (!event.defaultPrevented) real++; });
       a.onclick = () => fetch('/').then(() => navigator.clipboard.writeText('${FAKE_KEY}4'));
-      b.onclick = () => { const box = document.createElement('textarea'); box.value = '${FAKE_KEY}5'; document.body.append(box); box.select(); document.execCommand('copy'); box.remove(); };
+      b.onclick = () => { const box = document.createElement('textarea'); box.value = '${FAKE_KEY}5'; document.body.append(box); box.select(); document.execCommand('copy'); box.remove(); alert('Copied'); };
     </script>`,
+    '/confirm': `<button onclick="document.title = confirm('Sure?') ? 'yes' : 'no'">Enrol</button>`,
     '/one': '<p>Code</p><input inputmode=numeric autocomplete=one-time-code><input aria-label=Other><button>Go</button>',
     // Asks for a passkey on load, like Facebook's two-factor page.
     '/passkey': `<p id=out>waiting</p><script>navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 60000 } })
@@ -1946,6 +1947,7 @@ test('code fields and shown keys given by snapshot ref are resolved through Play
     relay.fromClient({ jsonrpc: '2.0', method: 'notifications/initialized' });
     // The test's own connection reads the page; the worker can't evaluate code.
     checker = await chromium.connectOverCDP(proxy.endpoint, { timeout: 15000 });
+    for (const context of checker.contexts()) context.on('dialog', () => {}); // or it would dismiss them itself
     const tabAt = url => checker.contexts().flatMap(context => context.pages()).find(page => page.url() === url);
     const valuesAt = (url, selector, frameUrl) => {
       const tab = tabAt(url);
@@ -1997,6 +1999,13 @@ test('code fields and shown keys given by snapshot ref are resolved through Play
     assert.equal(saved.length, 5, 'nothing saved when nothing was copied');
     assert.equal(await tabAt(`${base}/copy`).evaluate(() => window.real), 0, 'the system clipboard was never written');
     registered.length = 0;
+    // The sign-in connection is open by now: a confirm still waits for the worker's answer. (The alert in /copy, during a tool, was closed.)
+    await tool('browser_navigate', { url: `${base}/confirm` });
+    text = await snapshot();
+    await tool('browser_click', { target: refOf(text, /- button "Enrol" \[ref=((?:f\d+)?e\d+)\]/), element: 'Enrol' });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await tool('browser_handle_dialog', { accept: true });
+    assert.equal(await tabAt(`${base}/confirm`).title(), 'yes');
 
     // Six unnamed boxes: a ref to the first fills all six, registered first.
     await tool('browser_navigate', { url: `${base}/six` });

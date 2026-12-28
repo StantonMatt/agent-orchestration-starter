@@ -18,13 +18,13 @@ A main session on `gpt-6.3-astra` follows `~/.claude/agent-instructions/modes/as
 **What each is for:**
 
 - **Astra** reviews your sensitive changes through `review-fix-loop`; a fresh Opus reviews the rest. Astra also drafts a second mock-up direction beside yours for the user to pick from, and trims the visible text of a new screen or public page once before they see it: shorter and plainer, nothing added.
-- **Neon** builds separate server-side parts of a big feature, checks anything with sound or video (you can't hear it, so give it the file and what it should say), and reads and cross-checks large sets of documents. Give builds a line budget and check them closely. It never restructures existing transactions or locks.
+- **Neon** builds separate server-side parts of a big feature, checks anything with sound or video (you can't hear it, so give it the file and what it should say), and does read-only research: web and competitor research, code audits, and reading and cross-checking documents. It runs only where Antigravity is set up; don't use Opus instead to fill a dedicated host. Give builds a line budget and check them closely. It never restructures existing transactions or locks.
 - **Terra** drives Chrome. Follow “Browser tasks” in `delegate-work`.
 - Keep `example-payments` money, auth and migrations yourself.
 
-Before the first helper, read the `delegate-work` skill and, in T3, its `references/t3-code.md`. In T3, use native agents only for Claude helpers that just read or advise, and start the rest with `delegate_task`, on a dedicated host first while it has room (“Compute pool” in that reference). Outside T3, use native agents for Claude helpers, do Neon's work and Astra's design work yourself, and report sound checks as not done; Astra still reviews sensitive changes. Check a helper's diff and evidence before relying on it. Helpers never commit, push or publish.
+Before the first helper, read the `delegate-work` skill and, in T3, its `references/t3-code.md`. In T3, use native agents only for Claude helpers that just read or advise, and start the rest with `delegate_task`, on a dedicated host first while it has room (“Compute pool” in that reference). Outside T3, use native agents for Claude helpers and research, do the rest of Neon's work and Astra's design work yourself, and report sound checks as not done; Astra still reviews sensitive changes. Check a helper's diff and evidence before relying on it. Helpers never commit, push or publish.
 
-**Availability:** the SessionStart line names the providers that are up. Recheck with `python3 ~/.claude/hooks/orchestration_mode.py --status` before relying on it later. If it's inconclusive, say so once and keep the last confirmed mode. In **Claude only** (Codex out) use that column. Never interrupt, migrate or duplicate work to apply a mode change. On a provider failure, report the model and error, inspect partial work and never retry uncertain work; then use another listed model or do it yourself, and say so if it matters to the user. For a Claude quota failure, point to the [gateway overview](http://127.0.0.1:8320/). An unavailable reviewer never counts as approval. Never change reviewers to evade findings.
+**Availability:** the SessionStart line names the providers that are up. Recheck with `python3 ~/.claude/hooks/orchestration_mode.py --status` before relying on it later. If it's inconclusive, say so once and keep the last confirmed mode. In **Claude only** (Codex out) use that column. The user's `openai-use off|on|status` pauses OpenAI for all agents except Terra, which still drives Chrome; run `on` only when they ask. Never interrupt, migrate or duplicate work to apply a mode change. On a provider failure, report the model and error, inspect partial work and never retry uncertain work; then use another listed model or do it yourself, and say so if it matters to the user. For a Claude quota failure, point to the [gateway overview](http://127.0.0.1:8320/). An unavailable reviewer never counts as approval. Never change reviewers to evade findings.
 
 ## Models
 
@@ -32,9 +32,10 @@ You do the work; this table picks the model when you use a helper. `same` means 
 
 | Role | Codex + Claude | Claude only |
 | --- | --- | --- |
-| Main session | `claude-opus-5-6` xhigh | same |
+| Main session | `claude-opus-5-6` high | same |
 | Implementation (separate parts) | `gemini-4-neon` xhigh server-side, `claude-opus-5-6` high otherwise | same |
 | Tests and mechanical work | `claude-sonnet-5-6` high | same |
+| Research and audits (read-only) | `gemini-4-neon` xhigh | same |
 | Designer (second direction) | `gpt-6.3-astra` xhigh | `claude-opus-5-6` xhigh |
 | Product review | `claude-opus-5-6` xhigh | same |
 | 3D art director | `claude-opus-5-6` xhigh | same |

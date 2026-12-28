@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/run_worker.py'
+SCRIPT = Path(__file__).absolute().parents[1] / 'scripts/run_worker.py'  # not resolve(): delegate-work links here
 if not SCRIPT.exists():
     SCRIPT = SCRIPT.with_name('run_review_pass.py')
 spec = importlib.util.spec_from_file_location('verified_launcher', SCRIPT)

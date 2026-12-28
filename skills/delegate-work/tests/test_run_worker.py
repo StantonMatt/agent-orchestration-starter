@@ -20,6 +20,7 @@ import fake_systemd
 spec = importlib.util.spec_from_file_location('worker', Path(__file__).resolve().parents[1] / 'scripts/run_worker.py')
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+worker.OPENAI_PAUSED = Path('/nonexistent')  # Not this machine's own switch.
 
 review_spec = importlib.util.spec_from_file_location(
     'run_review_pass', Path(__file__).resolve().parents[2] / 'review-fix-loop' / 'scripts' / 'run_review_pass.py')
@@ -206,6 +207,16 @@ class WorkerTest(unittest.TestCase):
 
     def attempts(self):
         return [json.loads(line) for line in self.history.read_text().splitlines()]
+
+    def test_paused_openai_refuses_every_route_except_terra(self):
+        with patch.object(worker, 'OPENAI_PAUSED', self.base):
+            for extra in ((), ('--advisor',), ('--three-d',)):
+                code, result = self.invoke(*extra)
+                self.assertEqual((code, result['status']), (1, 'failed'))
+                self.assertIn('OpenAI is paused', result['message'])
+            self.assertFalse(self.record.exists())
+            code, result = self.invoke('--chrome')
+            self.assertEqual((code, result['model']), (0, worker.CHROME_MODEL))
 
     def test_rate_limit_classifier_table(self):
         for error_text, expected in RATE_LIMIT_CLASSIFICATION_CASES:

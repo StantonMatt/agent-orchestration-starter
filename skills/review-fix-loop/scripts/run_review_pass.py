@@ -686,6 +686,7 @@ REVIEW_DEVELOPER_INSTRUCTIONS = (
     "S<n> [blocker|should|nit] <file>:<line> <claim>. Fix: <suggestion>. "
     "Use stable ids S1, S2, ...; APPROVE means no open blocker/should. State incomplete coverage explicitly."
 )
+OPENAI_PAUSED = Path.home() / ".local/state/openai-paused"  # set by bin/openai-use
 # Astra grades rare cases as must-fix. On the same four changes it listed 43 to Opus's 11, and 28 with this (2026-12-22).
 ASTRA_GRADING = (
     " Grade by what will really happen, not by what you can reproduce. Every blocker or should must say, "
@@ -1117,7 +1118,8 @@ def capture_review_tree(repo: Path, output_dir: Path) -> dict:
         index = Path(os.fsdecode(review_git(repo, "rev-parse", "--path-format=absolute",
                                            "--git-path", "index").strip()))
         if index.exists():
-            shutil.copyfile(index, env["GIT_INDEX_FILE"])
+            # Keep the time: with a newer one Git misses a same-size edit made in the second of `git add`.
+            shutil.copy2(index, env["GIT_INDEX_FILE"])
         else:
             review_git(repo, "read-tree", "--empty", env=env)
         # Leave gitlinks as-is and omit untracked nested repos, even unborn ones.
@@ -1959,6 +1961,9 @@ def run_pass(args: argparse.Namespace) -> int:
         print(json.dumps(scope, indent=2))
         return 0
 
+    if args.codex_only and OPENAI_PAUSED.exists():
+        raise RuntimeError(f"OpenAI is paused by the user (`openai-use status`). Run the same command without --astra: "
+                           f"a fresh {REVIEW_MODEL} reviews sensitive changes too, also as round 2 or later of an Astra review.")
     output_parent = outside_repo(Path(args.output_dir or tempfile.gettempdir()), repo)
     output_parent.mkdir(parents=True, exist_ok=True)
     output_dir = Path(tempfile.mkdtemp(prefix="review-pass-", dir=output_parent))

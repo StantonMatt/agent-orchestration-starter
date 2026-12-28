@@ -142,14 +142,14 @@ def jobs(tmp_path):
 
 def test_burst_of_18_waiters_yields_to_project_without_holders(jobs, repos):
     first, second = repos["example-api"][1], repos["unknown"][1]
-    holders = [jobs.start(first) for _ in range(3)]
+    holders = [jobs.start(first) for _ in range(4)]
     for holder in holders:
         jobs.acquired(holder)
     burst = [jobs.start(first) for _ in range(18)]
     for waiter in burst:
-        jobs.blocked(waiter, "normal-class cap")
+        jobs.blocked(waiter, "slots full")
     single = jobs.start(second)
-    jobs.blocked(single, "normal-class cap")
+    jobs.blocked(single, "slots full")
     jobs.release(holders[0])
     jobs.acquired(single)
     assert not any((job / "acquired").exists() for job in burst)
@@ -169,13 +169,13 @@ def test_worktrees_and_nested_directories_share_holder_counts(jobs, repos):
     main, worktree = repos["example-api"]
     nested = worktree / "nested"
     nested.mkdir()
-    holders = [jobs.start(main), jobs.start(nested), jobs.start(worktree)]
+    holders = [jobs.start(main), jobs.start(nested), jobs.start(worktree), jobs.start(main)]
     for job in holders:
         jobs.acquired(job)
     early = jobs.start(nested)
-    jobs.blocked(early, "normal-class cap")
+    jobs.blocked(early, "slots full")
     late = jobs.start(repos["unknown"][0])
-    jobs.blocked(late, "normal-class cap")
+    jobs.blocked(late, "slots full")
     jobs.release(holders[0])
     jobs.acquired(late)
     assert not (early / "acquired").exists()
@@ -421,6 +421,11 @@ def test_config_parsing_and_non_git_fallback(heavy, tmp_path, monkeypatch):
     assert heavy.priority_projects(cwd, config)[0] == "side-project"
     assert heavy.priority_projects(cwd, tmp_path / "missing") == (None, set())
     assert heavy.repository_name(cwd) is None
+    # Scratch run folders share their project's locks instead of adding 20 files each.
+    run = tmp_path / ".cache/agent-scratch/example-cad/runs/0101-abcd"
+    run.mkdir(parents=True)
+    assert heavy.project_name(run) == "example-cad"
+    assert heavy.project_name(cwd) == str(cwd)
 
 
 @pytest.mark.parametrize("available,level,allowed", [(12, 1, True), (11.99, 1, False),

@@ -17,13 +17,14 @@ from unittest.mock import Mock, patch
 
 import fake_systemd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]  # not resolve(): delegate-work links here
 SCRIPT = ROOT / 'scripts/run_worker.py'
 if not SCRIPT.exists():
     SCRIPT = ROOT / 'scripts/run_review_pass.py'
 spec = importlib.util.spec_from_file_location('scope_launcher', SCRIPT)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
+h.OPENAI_PAUSED = Path('/nonexistent')  # Not this machine's own switch.
 WORKER = SCRIPT.name == 'run_worker.py'
 if WORKER:
     # These lifecycle checks never call the real CLI or shared thread registry.
